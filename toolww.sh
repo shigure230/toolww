@@ -86,11 +86,25 @@ fw_base() {
   fi
 }
 
+TZ_LIST=(UTC Asia/Tokyo Asia/Shanghai Asia/Hong_Kong Asia/Taipei Asia/Singapore Asia/Seoul Asia/Kolkata Asia/Dubai
+  Europe/London Europe/Berlin Europe/Paris Europe/Moscow America/New_York America/Chicago America/Denver
+  America/Los_Angeles America/Sao_Paulo Australia/Sydney Pacific/Auckland)
+
 step_timezone() {
-  local tz cur
+  local tz cur i
   cur=$(timedatectl show -p Timezone --value 2>/dev/null)
-  ask tz "Timezone, current is $cur [Enter = Asia/Tokyo]:" "时区，当前为 $cur [回车 = Asia/Tokyo]："
-  tz=${tz:-Asia/Tokyo}
+  for i in "${!TZ_LIST[@]}"; do   # the offset is today's, so it follows daylight saving time
+    printf '%2d) %-20s UTC%s\n' $((i + 1)) "${TZ_LIST[i]}" "$(TZ=${TZ_LIST[i]} date +%:z)"
+  done
+  ask tz "Timezone, current is $cur [Enter = 1 (UTC), or a number above, or a name like Europe/Rome]:" "时区，当前为 $cur [回车 = 1（UTC），或输入上面的序号，或输入名称如 Europe/Rome]："
+  tz=${tz:-1}
+  if [[ "$tz" =~ ^[0-9]{1,3}$ ]]; then
+    i=$((10#$tz))
+    if [ "$i" -lt 1 ] || [ "$i" -gt "${#TZ_LIST[@]}" ]; then
+      t "Not in the list: $tz. The timezone was not changed." "序号不在列表中：$tz。时区未改动。"; return 0
+    fi
+    tz=${TZ_LIST[i - 1]}
+  fi
   if timedatectl set-timezone -- "$tz"; then
     t "Timezone set to $tz." "时区已设置为 $tz。"
   else

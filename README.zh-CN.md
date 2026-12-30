@@ -57,7 +57,9 @@ bash ~/toolww.sh
 
 ### 2.2 时区
 
-输入时区名，例如 `Europe/Berlin`。直接回车设为 `Asia/Tokyo`。名称无效时不做改动。
+显示 20 个常用时区的编号列表（附当前的 UTC 偏移）以及服务器现在使用的时区。输入序号即可选择，直接回车选 1，也就是 UTC。列表里没有的时区可以直接输入名称，例如 `Europe/Rome`。序号不在列表中或名称无效时不做改动。
+
+列表：UTC、Asia/Tokyo、Asia/Shanghai、Asia/Hong_Kong、Asia/Taipei、Asia/Singapore、Asia/Seoul、Asia/Kolkata、Asia/Dubai、Europe/London、Europe/Berlin、Europe/Paris、Europe/Moscow、America/New_York、America/Chicago、America/Denver、America/Los_Angeles、America/Sao_Paulo、Australia/Sydney、Pacific/Auckland。
 
 ### 2.3 Swap
 

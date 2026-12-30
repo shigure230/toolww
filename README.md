@@ -57,7 +57,9 @@ The steps run in this order. ufw is only switched on at the very end, so stoppin
 
 ### 2.2 Timezone
 
-Asks for a timezone such as `Europe/Berlin`. Enter sets `Asia/Tokyo`. An unknown name changes nothing.
+Shows a numbered list of 20 common timezones with their current UTC offset, and the timezone the server uses now. Type a number to pick one. Enter picks 1, which is UTC. A timezone that is not in the list can be typed by name, such as `Europe/Rome`. A number outside the list or an unknown name changes nothing.
+
+The list: UTC, Asia/Tokyo, Asia/Shanghai, Asia/Hong_Kong, Asia/Taipei, Asia/Singapore, Asia/Seoul, Asia/Kolkata, Asia/Dubai, Europe/London, Europe/Berlin, Europe/Paris, Europe/Moscow, America/New_York, America/Chicago, America/Denver, America/Los_Angeles, America/Sao_Paulo, Australia/Sydney, Pacific/Auckland.
 
 ### 2.3 Swap
 

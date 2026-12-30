@@ -80,7 +80,8 @@ want '^ufw default deny incoming$' "$LOG"
 want '^ufw default allow outgoing$' "$LOG"
 [ "$(grep -c 'to any port 443 comment toolww-cloudflare' "$LOG")" = 22 ] || { echo "FAIL: expected 22 Cloudflare rules"; fails=$((fails + 1)); }
 deny '123/udp' "$LOG"   # the NTP step is gone
-want '^timedatectl set-timezone -- Asia/Tokyo$' "$LOG"
+want '^timedatectl set-timezone -- UTC$' "$LOG"   # Enter = UTC
+want '^ 2) Asia/Tokyo  ' "$T/out"               # the numbered list is shown
 want '^/swapfile none swap sw 0 0$' "$TOOLWW_ROOT/etc/fstab"
 want '^ufw allow from 203\.0\.113\.5 comment toolww-whitelist$' "$LOG"
 port=$(awk '{print $2}' "$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf")
@@ -105,7 +106,8 @@ want '^Docker Compose version v5\.0\.0$' "$T/out"
 
 # 2: English, refuse to close SSH when nothing is whitelisted, bad inputs are asked again, ufw left off
 setup
-run 2 "" n "999.1.1.1" "203.0.113.5/0" "" abc 70000 2222 n n 9
+run 2 2 n "999.1.1.1" "203.0.113.5/0" "" abc 70000 2222 n n 9
+want '^timedatectl set-timezone -- Asia/Tokyo$' "$LOG"   # picked by number
 want '^ufw allow 2222/tcp comment toolww-ssh$' "$LOG"
 deny 'ufw delete allow 2222' "$LOG"
 deny 'ufw allow from' "$LOG"
@@ -117,7 +119,9 @@ want 'would lock you out' "$T/out"
 
 # 3: sshd never comes up on the new port -> config restored, old port stays open
 setup; export SSH_BROKEN=1
-run 2 "" n "" 2222 "" n 9
+run 2 99 n "" 2222 "" n 9
+want 'Not in the list: 99' "$T/out"
+deny 'set-timezone' "$LOG"
 want '^Port 22$' "$TOOLWW_ROOT/etc/ssh/sshd_config"
 [ ! -e "$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf" ] || { echo "FAIL: drop-in left behind"; fails=$((fails + 1)); }
 want '^ufw allow 22/tcp comment toolww-ssh$' "$LOG"
@@ -127,7 +131,8 @@ want 'Everything was put back' "$T/out"
 
 # 4: a range is stored the way ufw reads it; fstab without a final newline is not corrupted; whitelist-only SSH
 setup; printf 'UUID=x / ext4 defaults 0 1' >"$TOOLWW_ROOT/etc/fstab"
-run 2 "" "" 0.01 203.0.113.77/24 "" "" 22 n y "" 9
+run 2 Europe/Rome "" 0.01 203.0.113.77/24 "" "" 22 n y "" 9
+want '^timedatectl set-timezone -- Europe/Rome$' "$LOG"   # a name still works
 want '^ufw allow from 203\.0\.113\.0/24 comment toolww-whitelist$' "$LOG"
 want '^UUID=x / ext4 defaults 0 1$' "$TOOLWW_ROOT/etc/fstab"
 want '^/swapfile none swap sw 0 0$' "$TOOLWW_ROOT/etc/fstab"
