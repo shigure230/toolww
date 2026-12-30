@@ -13,14 +13,17 @@ t()      { if [ "$L" = zh ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; f
 ask()    { local _p; _p=$(t "$2" "$3"); read -r -p "$_p " "$1" || exit 0; }   # closed stdin ends the script
 is_no()  { case "$1" in n|N) return 0 ;; esac; return 1; }
 is_yes() { case "$1" in y|Y) return 0 ;; esac; return 1; }
+# a fresh VPS is often still running its own first-boot apt job: wait for the lock instead of failing
+apt_get() { apt-get -o DPkg::Lock::Timeout=600 "$@"; }
+failed()  { t "That step did NOT finish. See the messages above." "该步骤未完成，请查看上面的信息。"; }
 
 # ---------- 1: update ----------
 opt_update() {
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update &&
+  apt_get update &&
     # confold: an upgrade must not stop on a "keep your config file?" question
-    apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade &&
-    apt-get -y install git vim nano unzip curl
+    apt_get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade &&
+    apt_get -y install git vim nano unzip curl
 }
 
 # ---------- 2: ufw / swap / ssh ----------
@@ -46,7 +49,7 @@ port_busy() { ss -Htln "sport = :$1" 2>/dev/null | grep -q .; }
 has_whitelist() { ufw show added 2>/dev/null | grep -q "$WL_TAG"; }
 
 fw_base() {
-  command -v ufw >/dev/null 2>&1 || apt-get install -y ufw || return 1
+  command -v ufw >/dev/null 2>&1 || apt_get install -y ufw || return 1
   ufw default deny incoming >/dev/null
   ufw default allow outgoing >/dev/null
   local ranges r a n=0
@@ -265,7 +268,7 @@ opt_node() {
   local s rc
   s=$(mktemp) || return 1
   # downloaded whole before it runs, so a dropped connection cannot execute half a script
-  curl -fsSL https://deb.nodesource.com/setup_lts.x -o "$s" && bash "$s" && apt-get install -y nodejs && node -v
+  curl -fsSL https://deb.nodesource.com/setup_lts.x -o "$s" && bash "$s" && apt_get install -y nodejs && node -v
   rc=$?; rm -f "$s"; return $rc
 }
 
@@ -277,9 +280,9 @@ opt_docker() {
     ask a "These conflicting packages must be removed first: $old. Remove them? [y = yes]:" "需要先卸载这些冲突的软件包：$old。是否卸载？[y = 卸载]："
     if ! is_yes "$a"; then return 1; fi
     # shellcheck disable=SC2086
-    apt-get remove -y $old || return 1
+    apt_get remove -y $old || return 1
   fi
-  apt-get update && apt-get install -y ca-certificates curl || return 1
+  apt_get update && apt_get install -y ca-certificates curl || return 1
   install -m 0755 -d /etc/apt/keyrings
   curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc || return 1
   chmod a+r /etc/apt/keyrings/docker.asc
@@ -292,8 +295,8 @@ Architectures: $(dpkg --print-architecture)
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF
   # a repository apt cannot read would break every later apt-get update
-  apt-get update || { rm -f /etc/apt/sources.list.d/docker.sources; return 1; }
-  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && docker --version
+  apt_get update || { rm -f /etc/apt/sources.list.d/docker.sources; return 1; }
+  apt_get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && docker --version
 }
 
 # ---------- 5: status ----------
@@ -342,10 +345,10 @@ main() {
     t "9) Quit" "9) 退出"
     ask a "Choose [1-6, 9]:" "请选择 [1-6, 9]："
     case "$a" in
-      1) opt_update ;;
-      2) opt_base ;;
-      3) opt_node ;;
-      4) opt_docker ;;
+      1) opt_update || failed ;;
+      2) opt_base || failed ;;
+      3) opt_node || failed ;;
+      4) opt_docker || failed ;;
       5) opt_check ;;
       6) if [ "$L" = zh ]; then L=en; else L=zh; fi ;;
       9) exit 0 ;;

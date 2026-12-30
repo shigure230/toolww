@@ -38,6 +38,8 @@ The script first asks for a language (Enter = English, `2` = 简体中文), then
 2. `apt-get upgrade`. Config files you have changed are kept, so the upgrade never stops to ask.
 3. Installs `git vim nano unzip curl`.
 
+If another apt process holds the package lock, which is common in the first minutes after a new server boots, the script waits up to 10 minutes for it instead of failing.
+
 ## 2. ufw / swap / SSH
 
 The steps run in this order. ufw is only switched on at the very end, so stopping halfway leaves the firewall as it was.
