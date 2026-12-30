@@ -58,7 +58,7 @@ swapon() {   # remembers in $T/swapstate whether the swap file is on
   return 0
 }
 swapoff() { echo "swapoff $*" >>"$LOG"; rm -f "$T/swapstate"; }
-ip() { case "$*" in *-4*) echo "2: eth0 inet 198.51.100.7/24 brd 198.51.100.255 scope global eth0" ;; *-6*) echo "2: eth0 inet6 2001:db8::7/64 scope global" ;; esac; }
+ip() { case "$*" in *-4*) echo "2: eth0 inet 198.51.100.7/24 brd 198.51.100.255 scope global eth0"; echo "3: docker0 inet 172.17.0.1/16 scope global docker0"; echo "4: wg0 inet 100.100.1.2/32 scope global wg0" ;; *-6*) echo "2: eth0 inet6 2001:db8::7/64 scope global" ;; esac; }
 mkswap() { :; }
 apt-get() { echo "apt-get $*" >>"$LOG"; }
 sleep() { :; }
@@ -93,8 +93,10 @@ want '^systemctl enable ufw$' "$LOG"
 want '随机端口' "$T/out"
 want '^== Firewall ==$' "$T/out"   # option 8 switched to English before the status page
 want '^en$' "$TOOLWW_ROOT/root/.toolww-lang"   # and the choice is remembered
-want '^IPv4: 198\.51\.100\.7$' "$T/out"
-want '^IPv6: 2001:db8::7$' "$T/out"
+want '^Public IPv4: 198\.51\.100\.7$' "$T/out"
+want '^Public IPv6: 2001:db8::7$' "$T/out"
+want '^Private IPv4: 100\.100\.1\.2 172\.17\.0\.1$' "$T/out"   # Docker bridge and carrier-NAT range
+want '^Private IPv6: -$' "$T/out"
 want '^node v24\.0\.0$' "$T/out"
 want '^npm 11\.0\.0$' "$T/out"
 want '^Docker Compose version v5\.0\.0$' "$T/out"

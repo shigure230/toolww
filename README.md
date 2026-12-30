@@ -112,7 +112,7 @@ Compose is installed as a plugin, so the command is `docker compose` with a spac
 
 Changes nothing, with one exception: if `ufw` is not installed, it says so and asks whether to install it (`n` skips). Prints, in this order:
 
-- IP: the IPv4 and IPv6 addresses on the server's own network interfaces. No outside service is contacted, so a server behind NAT shows its internal address.
+- IP: the IPv4 and IPv6 addresses on the server's own network interfaces, public ones first, then private ones (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`, `fc00::/7`). Docker's bridge address, such as `172.17.0.1`, is listed as private. No outside service is contacted, so a server behind NAT shows no public address.
 - Firewall: active or inactive, default policies, whether it starts at boot, and the rules with their numbers
 - Timezone
 - Swap: active or not, size, used, priority, whether it is in `/etc/fstab`, and `vm.swappiness`

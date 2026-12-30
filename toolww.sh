@@ -374,12 +374,20 @@ EOF
 }
 
 # ---------- 5: status ----------
-show_ips() {   # the addresses on this machine's own interfaces; nothing is asked of an outside service
-  local v a
+show_ips() {   # the addresses on this machine's own interfaces, public ones first; nothing is asked of an outside service
+  local v a pub priv o_pub= o_priv=
   for v in 4 6; do
-    a=$(ip -o -"$v" addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | sort -u | xargs)
-    echo "IPv$v: ${a:--}"
+    pub= priv=
+    for a in $(ip -o -"$v" addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | sort -u); do
+      case "$a" in   # 10/8, 192.168/16, 169.254/16, 172.16/12, 100.64/10 (carrier NAT), fc00::/7
+        10.* | 192.168.* | 169.254.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].* | 100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].* | f[cd]??:*) priv+=" $a" ;;
+        *) pub+=" $a" ;;
+      esac
+    done
+    o_pub+="$(t "Public" "公网") IPv$v:${pub:- -}"$'\n'
+    o_priv+="$(t "Private" "内网") IPv$v:${priv:- -}"$'\n'
   done
+  printf '%s%s' "$o_pub" "$o_priv"
 }
 
 opt_check() {
