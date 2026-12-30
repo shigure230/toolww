@@ -47,11 +47,13 @@ If another apt process holds the package lock, which is common in the first minu
 
 ## 2. ufw / swap / SSH port
 
-The steps run in this order. ufw is only switched on at the very end, so stopping halfway leaves the firewall as it was.
+Six steps, in this order. Each step is announced first and starts only after Enter or `y`; `n` skips it and moves on to the next one. A step that fails does not stop the ones after it. ufw is only switched on in the last step.
+
+A server that relies on its provider's firewall can skip steps 1, 4 and 6 and still use the timezone, swap and SSH port steps: nothing touches ufw then.
 
 ### 2.1 Base firewall rules
 
-- If `ufw` is not installed, says so and asks whether to install it (Enter or `y` installs, `n` cancels this option).
+- If `ufw` is not installed, says so and asks whether to install it (Enter or `y` installs, `n` skips this step).
 - Default policy: deny incoming, allow all outgoing.
 - Downloads Cloudflare's current IPv4 and IPv6 ranges from `cloudflare.com/ips-v4` and `ips-v6` and allows `443/tcp` from each of them. If the download fails, or any line is not a range or is implausibly wide, the 443 rules are left untouched.
 
@@ -64,7 +66,7 @@ The list: UTC, Asia/Tokyo, Asia/Shanghai, Asia/Hong_Kong, Asia/Taipei, Asia/Sing
 ### 2.3 Swap
 
 - If swap is already active it is shown and nothing changes.
-- Otherwise asks whether to create one (Enter = yes, `n` = skip), then for the size in GB (Enter = 4, 1 GB = 1024 MB, decimals allowed).
+- Otherwise asks for the size in GB (Enter = 4, 1 GB = 1024 MB, decimals allowed).
 - Creates `/swapfile` with permissions `600`, turns it on, and adds it to `/etc/fstab` so it comes back after a reboot.
 - Priority and `vm.swappiness` are left at the system defaults. Option 7 changes the size or the priority later.
 - Refuses when the size would leave less than 1 GB of disk free, or when `/swapfile` already exists.
@@ -85,11 +87,13 @@ Asks for an IPv4 or IPv6 address (a CIDR range works too). After you type one, E
 4. Checks that SSH is really listening on the new port. If not, the old configuration is restored and the old port stays open.
 5. Removes the `allow` and `limit` rules for the old port. With "whitelist only", the same rules for the new port are removed too.
 
+When ufw is not in use on the server (not installed, or switched off with no rules in it), question 2 is not asked and no firewall rule is touched: only the port moves. Allow the new port in your provider's firewall yourself.
+
 Your current session keeps working. Leave it open and test a new connection with the new port before you close it.
 
 ### 2.6 Enable ufw
 
-Before asking, the script checks two things and refuses to enable ufw if either fails: SSH must really be listening on its configured port, and a rule (or a whitelist entry) must allow reaching it.
+Before asking, the script checks that SSH is really listening on its configured port and that a rule (or a whitelist entry) allows reaching it, and refuses to enable ufw otherwise. One case is handled for you: when ufw is off and no rule allows the SSH port yet, for example because step 5 was skipped, a rule that keeps SSH open to everyone, as it is now, is added when you confirm.
 
 It then lists the rules that this script did not create, because they stay in force, and the ports that are listening on public addresses right now, so you can see what is about to become unreachable. Finally it asks whether to enable ufw (Enter or `y` = yes). Enabling also makes it start at every boot.
 
@@ -143,11 +147,11 @@ Two things ufw itself decides:
 
 ## 7. swap quick commands
 
-A submenu. After each command you are back in this submenu. These commands only manage `/swapfile`; if the active swap is something else, such as a partition, it is left alone.
+A submenu. After each command you are back in this submenu. These commands work on the active swap file, whatever its path: `/swapfile` made by option 2, or one your provider created, such as `/swapfile8`. A swap partition, zram, or more than one active swap is left alone, because those cannot simply be deleted and recreated.
 
 1. **Show the swap status.** Active or not, size, used, priority, the `/etc/fstab` entry and `vm.swappiness`.
-2. **Change the swap size.** Asks for the new size in GB (Enter = 4), switches the current swap off, replaces the file and switches it on again with the same priority. Creates the swap if there is none. Switching off needs enough free memory to take back what is in swap; if that fails, nothing is changed.
-3. **Set the swap priority.** A number from 0 to 32767, higher is used first; Enter goes back to the system default. The value is written to `/etc/fstab` and applied at once by switching the swap off and on.
+2. **Change the swap size.** Asks for the new size in GB (Enter = 4), switches the current swap off, replaces the file at the same path and switches it on again with the same priority. Creates `/swapfile` if there is no swap. Switching off needs enough free memory to take back what is in swap; if that fails, nothing is changed.
+3. **Set the swap priority.** A number from 0 to 32767, higher is used first; Enter goes back to the system default. The value is written to the swap file's line in `/etc/fstab`, keeping the other options on that line, and applied at once by switching the swap off and on.
 4. Back to the main menu.
 
 ## 8. Language

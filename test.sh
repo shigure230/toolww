@@ -48,12 +48,12 @@ curl() {
 }
 systemctl() { echo "systemctl $*" >>"$LOG"; [ "$1" != is-active ]; }
 timedatectl() { echo "timedatectl $*" >>"$LOG"; [ "$1" = show ] && echo UTC; return 0; }
-swapon() {   # remembers in $T/swapstate whether the swap file is on
+swapon() {   # $T/swapstate holds the name of the swap that is on
   echo "swapon $*" >>"$LOG"
   case "$*" in
-    --show=NAME*) [ -e "$T/swapstate" ] && echo "$TOOLWW_ROOT/swapfile" ;;
-    --show*) [ -e "$T/swapstate" ] && echo "$TOOLWW_ROOT/swapfile file 10M 0B -2" ;;
-    *) : >"$T/swapstate" ;;
+    "--show=NAME,TYPE --noheadings") [ -e "$T/swapstate" ] && echo "$(cat "$T/swapstate") ${SWAP_TYPE:-file}" ;;
+    --show*) [ -e "$T/swapstate" ] && echo "$(cat "$T/swapstate") ${SWAP_TYPE:-file} 10M 0B -2" ;;
+    *) echo "${@: -1}" >"$T/swapstate" ;;
   esac
   return 0
 }
@@ -75,7 +75,7 @@ deny() { if grep -qE -- "$1" "$2"; then echo "FAIL: unexpected /$1/ in ${2##*/}"
 
 # 1: Chinese (remembered from an earlier run), option 2 with every default, one whitelisted address, random SSH port, then status
 setup; echo zh >"$TOOLWW_ROOT/root/.toolww-lang"
-run 2 "" "" 0.01 203.0.113.5 y "" "" "" "" 8 5 9
+run 2 "" "" "" "" 0.01 "" 203.0.113.5 y "" "" "" "" "" "" 8 5 9
 want '^ufw default deny incoming$' "$LOG"
 want '^ufw default allow outgoing$' "$LOG"
 [ "$(grep -c 'to any port 443 comment toolww-cloudflare' "$LOG")" = 22 ] || { echo "FAIL: expected 22 Cloudflare rules"; fails=$((fails + 1)); }
@@ -106,7 +106,7 @@ want '^Docker Compose version v5\.0\.0$' "$T/out"
 
 # 2: English, refuse to close SSH when nothing is whitelisted, bad inputs are asked again, ufw left off
 setup
-run 2 2 n "999.1.1.1" "203.0.113.5/0" "" abc 70000 2222 n n 9
+run 2 "" "" 2 n "" "999.1.1.1" "203.0.113.5/0" "" "" abc 70000 2222 n "" n 9
 want '^timedatectl set-timezone -- Asia/Tokyo$' "$LOG"   # picked by number
 want '^ufw allow 2222/tcp comment toolww-ssh$' "$LOG"
 deny 'ufw delete allow 2222' "$LOG"
@@ -119,7 +119,7 @@ want 'would lock you out' "$T/out"
 
 # 3: sshd never comes up on the new port -> config restored, old port stays open
 setup; export SSH_BROKEN=1
-run 2 99 n "" 2222 "" n 9
+run 2 "" "" 99 n n "" 2222 "" "" n 9
 want 'Not in the list: 99' "$T/out"
 deny 'set-timezone' "$LOG"
 want '^Port 22$' "$TOOLWW_ROOT/etc/ssh/sshd_config"
@@ -131,7 +131,7 @@ want 'Everything was put back' "$T/out"
 
 # 4: a range is stored the way ufw reads it; fstab without a final newline is not corrupted; whitelist-only SSH
 setup; printf 'UUID=x / ext4 defaults 0 1' >"$TOOLWW_ROOT/etc/fstab"
-run 2 Europe/Rome "" 0.01 203.0.113.77/24 "" "" 22 n y "" 9
+run 2 "" "" Europe/Rome "" 0.01 "" 203.0.113.77/24 "" "" "" 22 n y "" "" 9
 want '^timedatectl set-timezone -- Europe/Rome$' "$LOG"   # a name still works
 want '^ufw allow from 203\.0\.113\.0/24 comment toolww-whitelist$' "$LOG"
 want '^UUID=x / ext4 defaults 0 1$' "$TOOLWW_ROOT/etc/fstab"
@@ -143,7 +143,7 @@ want '^ufw --force enable$' "$LOG"
 
 # 5: the config says 2222 but nothing listens there -> the firewall must stay off
 setup; export SSH_BROKEN=1; echo "Port 2222" >"$TOOLWW_ROOT/etc/ssh/sshd_config"
-run 2 "" n "" 2222 "" "" 9
+run 2 "" "" "" n n "" 2222 "" "" 9
 want 'ufw was NOT enabled' "$T/out"
 deny 'force enable' "$LOG"
 
@@ -151,7 +151,7 @@ deny 'force enable' "$LOG"
 setup; export UFW_ACTIVE=1
 echo "Port 50000" >"$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf"; echo "#toolww# Port 22" >"$TOOLWW_ROOT/etc/ssh/sshd_config"
 echo "ufw allow from 203.0.113.5 comment toolww-whitelist" >"$LOG"
-run 2 "" n "" "" "" "" 9
+run 2 "" "" "" n "" "" "" "" "" "" "" 9
 want '^Port 50000$' "$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf"
 deny 'systemctl restart' "$LOG"
 deny '^ufw allow [0-9]+/tcp' "$LOG"
@@ -231,11 +231,47 @@ want '^/swapfile none swap sw,pri=7 0 0$' "$TOOLWW_ROOT/etc/fstab"
 [ "$(stat -c %s "$TOOLWW_ROOT/swapfile")" = $((20 * 1048576)) ] || { echo "FAIL: swap file should be 20 MB after the resize"; fails=$((fails + 1)); }
 [ "$(grep -c '^swapon -p 7 ' "$LOG")" = 2 ] || { echo "FAIL: priority 7 should be used for both activations"; fails=$((fails + 1)); }
 
+# 10b: a swap file the provider made under another name is resized and re-prioritized in place
+setup; echo "/swapfile8 swap swap defaults 0 0" >"$TOOLWW_ROOT/etc/fstab"
+head -c 5242880 /dev/zero >"$TOOLWW_ROOT/swapfile8"; echo "$TOOLWW_ROOT/swapfile8" >"$T/swapstate"
+run 7 2 0.01 3 5 4 9
+[ "$(stat -c %s "$TOOLWW_ROOT/swapfile8")" = $((10 * 1048576)) ] || { echo "FAIL: /swapfile8 should be 10 MB"; fails=$((fails + 1)); }
+[ ! -e "$TOOLWW_ROOT/swapfile" ] || { echo "FAIL: a second swap file was created"; fails=$((fails + 1)); }
+want '^/swapfile8 swap swap defaults,pri=5 0 0$' "$TOOLWW_ROOT/etc/fstab"   # the line's other fields are kept
+[ "$(grep -c swap "$TOOLWW_ROOT/etc/fstab")" = 1 ] || { echo "FAIL: fstab should still hold one swap line"; fails=$((fails + 1)); }
+want "^swapon -p 5 $TOOLWW_ROOT/swapfile8\$" "$LOG"
+
+# 10c: a swap partition is left alone
+setup; echo /dev/vda2 >"$T/swapstate"; export SWAP_TYPE=partition
+run 7 2 3 4 9
+[ "$(grep -c 'left alone' "$T/out")" = 2 ] || { echo "FAIL: resize and priority should both refuse a partition"; fails=$((fails + 1)); }
+deny '^swapoff' "$LOG"
+deny 'mkswap' "$LOG"
+export SWAP_TYPE=
+
+# 10d: a server that relies on its provider's firewall: every ufw step skipped, only the SSH port moves
+setup
+run 2 n n n n "" 2222 n 9
+want '^Port 2222$' "$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf"
+deny '^ufw (allow|default|delete|--force)' "$LOG"   # the firewall was never touched
+deny 'set-timezone' "$LOG"
+deny 'swapfile' "$TOOLWW_ROOT/etc/fstab"
+want "allow port 2222 there" "$T/out"
+deny 'whole internet' "$T/out"                       # no firewall question either
+
+# 10e: SSH step skipped, ufw switched on: the SSH rule is added first, so the session survives
+setup
+run 2 "" n n n n "" "" 9
+want '^ufw allow 22/tcp comment toolww-ssh$' "$LOG"
+want '^ufw --force enable$' "$LOG"
+[ "$(grep -n '^ufw allow 22/tcp' "$LOG" | cut -d: -f1)" -lt "$(grep -n '^ufw --force enable' "$LOG" | cut -d: -f1)" ] || { echo "FAIL: the SSH rule must come before enabling"; fails=$((fails + 1)); }
+deny 'set-timezone' "$LOG"
+
 # 11: ufw missing -> asked before installing; n leaves everything alone
 setup
 ( unset -f ufw; PATH=/nonexistent:$PATH; hash -r; command -v ufw >/dev/null 2>&1 ) && skip_ufw=1 || skip_ufw=
 if [ -z "$skip_ufw" ]; then
-  ( unset -f ufw; run 6 n 2 n 5 n 9 )
+  ( unset -f ufw; run 6 n 2 "" n n n "" n n "" n 5 n 9 )   # 6, then option 2 (steps 1, 4 and 6 each ask), then 5: always n
   deny 'install -y ufw' "$LOG"
   want '^ufw is not installed$' "$T/out"   # the status page asked too, and n was respected
   want 'did NOT finish' "$T/out"

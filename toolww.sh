@@ -19,6 +19,15 @@ is_yes() { case "$1" in y|Y) return 0 ;; esac; return 1; }
 apt_get() { apt-get -o DPkg::Lock::Timeout=600 "$@"; }
 failed()  { t "That step did NOT finish. See the messages above." "该步骤未完成，请查看上面的信息。"; }
 unknown() { t "Unknown choice: $1" "无效选项：$1"; }
+fw_used() {   # true when ufw is part of this server's setup: switched on, or holding rules
+  command -v ufw >/dev/null 2>&1 && { ufw_active || grep -q '^ufw ' <<<"$(ufw show added 2>/dev/null)"; }
+}
+step_go() {   # announces one step of option 2; false when the user skips it
+  local a
+  echo
+  ask a "$1 [Enter/y = start, n = skip]:" "$2 [回车/y = 开始，n = 跳过]："
+  ! is_no "$a"
+}
 need_ufw() {   # true when ufw is there, or the user agreed to install it
   if command -v ufw >/dev/null 2>&1; then return 0; fi
   local a
@@ -112,15 +121,46 @@ step_timezone() {
   fi
 }
 
+swap_tab() { echo "${SWAP_FILE#"$R"}"; }   # the swap file's path as /etc/fstab names it
 fstab_swap() {   # adds the swap line once, and never glued onto an unterminated last line
-  local tab="$R/etc/fstab"
-  if grep -qE '^/swapfile[[:space:]]' "$tab" 2>/dev/null; then return 0; fi
+  local tab="$R/etc/fstab" p
+  p=$(swap_tab)
+  if awk -v p="$p" '$1 == p { f = 1 } END { exit !f }' "$tab" 2>/dev/null; then return 0; fi
   if [ -s "$tab" ] && [ -n "$(tail -c1 "$tab")" ]; then echo >>"$tab" || return 1; fi
-  echo "/swapfile none swap sw 0 0" >>"$tab"
+  echo "$p none swap sw 0 0" >>"$tab"
 }
-swap_active()  { swapon --show --noheadings 2>/dev/null | grep -q .; }
-swap_is_ours() { [ "$(swapon --show=NAME --noheadings 2>/dev/null | xargs)" = "$SWAP_FILE" ]; }
-swap_pri()     { sed -nE 's/^\/swapfile[[:space:]].*[[:space:],]pri=([0-9]+).*/\1/p' "$R/etc/fstab" 2>/dev/null | head -n 1; }
+fstab_pri() {   # $1 = priority, or "" for the system default; the other options on that line are kept
+  local tab="$R/etc/fstab" tmp rc
+  tmp=$(mktemp) || return 1
+  awk -v p="$(swap_tab)" -v pri="$1" '
+    $1 == p {
+      n = split($4, o, ","); s = ""
+      for (i = 1; i <= n; i++) if (o[i] !~ /^pri=/) s = s (s == "" ? "" : ",") o[i]
+      if (pri != "") s = s (s == "" ? "" : ",") "pri=" pri
+      $4 = (s == "" ? "sw" : s)
+    }
+    { print }' "$tab" >"$tmp" && cat "$tmp" >"$tab"   # cat, not mv: fstab keeps its owner and mode
+  rc=$?
+  rm -f "$tmp"
+  return $rc
+}
+swap_active() { swapon --show --noheadings 2>/dev/null | grep -q .; }
+swap_target() {   # sets SWAP_FILE: the active swap file, whatever its path, or /swapfile when no swap is active
+  local list
+  list=$(swapon --show=NAME,TYPE --noheadings 2>/dev/null)
+  SWAP_FILE="$R/swapfile"
+  if [ -z "$list" ]; then return 0; fi
+  # a partition, zram, or several swaps at once: not something to delete and recreate
+  if [ "$(grep -c . <<<"$list")" != 1 ] || [ "$(awk '{print $2}' <<<"$list")" != file ]; then return 1; fi
+  SWAP_FILE=$(awk '{print $1}' <<<"$list")
+}
+not_a_file() {
+  t "This tool can only change a swap FILE, and only when it is the one active swap. Yours is a partition, zram, or more than one swap, so it is left alone:" "本工具只能修改 swap 文件，而且它必须是唯一活跃的 swap。当前的 swap 是分区、zram，或不止一个，因此不做改动："
+  swapon --show
+}
+swap_pri() {
+  awk -v p="$(swap_tab)" '$1 == p { n = split($4, o, ","); for (i = 1; i <= n; i++) if (o[i] ~ /^pri=[0-9]+$/) { print substr(o[i], 5); exit } }' "$R/etc/fstab" 2>/dev/null
+}
 swap_on() {   # with the priority recorded in /etc/fstab, when there is one
   local p; p=$(swap_pri)
   if [ -n "$p" ]; then swapon -p "$p" "$SWAP_FILE"; else swapon "$SWAP_FILE"; fi
@@ -131,7 +171,7 @@ swap_size_mb() {   # asks for a size and sets MB; $1 = MB the current swap file 
   g=${g:-4}
   if ! [[ "$g" =~ ^[0-9]{1,4}(\.[0-9]{1,3})?$ ]]; then t "Not a number: $g" "不是有效数字：$g"; return 1; fi
   MB=$(awk -v g="$g" 'BEGIN { printf "%d", g * 1024 }')
-  avail=$(($(df --output=avail -m "$R/" | tail -n 1 | tr -d ' ') + ${1:-0}))
+  avail=$(($(df --output=avail -m "$(dirname "$SWAP_FILE")" | tail -n 1 | tr -d ' ') + ${1:-0}))
   if [ "$MB" -lt 1 ] || [ "$MB" -gt $((avail - 1024)) ]; then
     t "Size must be above 0 and leave 1 GB of disk free (available: $avail MB)." "大小必须大于 0，且需保留 1 GB 磁盘空间（可用：$avail MB）。"
     return 1
@@ -157,10 +197,9 @@ show_swap() {
 }
 
 step_swap() {
-  local a
-  if swap_active; then t "Swap already exists:" "已存在 swap："; swapon --show; return 0; fi
-  ask a "No swap found. Create one? [Enter = yes, n = no]:" "未发现 swap，是否创建？[回车 = 创建，n = 跳过]："
-  if is_no "$a"; then return 0; fi
+  if swap_active; then t "Swap already exists, nothing to do:" "已存在 swap，无需操作："; swapon --show; return 0; fi
+  SWAP_FILE="$R/swapfile"
+  t "No swap found, creating $SWAP_FILE." "未发现 swap，将创建 $SWAP_FILE。"
   swap_size_mb 0 || return 1
   if [ -e "$SWAP_FILE" ]; then t "$SWAP_FILE already exists, not touching it. Option 7 can replace it." "$SWAP_FILE 已存在，不做改动。可用选项 7 替换。"; return 1; fi
   if make_swap "$MB"; then
@@ -172,6 +211,7 @@ step_swap() {
 
 step_whitelist() {
   local ip net a
+  need_ufw || return 0
   while :; do
     ask ip "Whitelist an IPv4/IPv6 address for ALL ports [Enter or n = done]:" "添加白名单 IPv4/IPv6，对其放行所有端口 [回车或 n = 结束]："
     case "$ip" in '' | n | N) break ;; esac
@@ -217,7 +257,8 @@ drop_ssh_rules() {   # removes every "open to everyone" rule for SSH port $1
 }
 
 step_ssh() {
-  local old new a from expose=y moved=
+  local old new a from expose=y moved= fw=
+  if fw_used; then fw=1; fi   # empty: this server does not use ufw, so only the port moves
   old=$(ssh_port)
   if [ -f "$SSH_CONF" ]; then moved=1; fi   # this tool already moved the port: Enter must not move it again
   while :; do
@@ -241,7 +282,9 @@ step_ssh() {
     break
   done
 
-  if ufw_active && has_whitelist && ! grep -qE "$(ssh_rule_pat "$old")" <<<"$(ufw show added 2>/dev/null)"; then
+  if [ -z "$fw" ]; then
+    a=
+  elif ufw_active && has_whitelist && ! grep -qE "$(ssh_rule_pat "$old")" <<<"$(ufw show added 2>/dev/null)"; then
     # already whitelist-only: Enter must not quietly reopen SSH to the world
     ask a "SSH is whitelist-only right now. Keep it that way? [Enter/y = keep, n = open to everyone]:" "SSH 当前仅白名单可访问，是否保持？[回车/y = 保持，n = 对全网开放]："
     if ! is_no "$a"; then expose=n; fi
@@ -264,14 +307,16 @@ step_ssh() {
   fi
 
   # the new port is opened before sshd moves, so a failed move cannot lock anyone out
-  if [ "$expose" = y ] && ! ufw allow "$new/tcp" comment "$SSH_TAG" >/dev/null; then
+  if [ -n "$fw" ] && [ "$expose" = y ] && ! ufw allow "$new/tcp" comment "$SSH_TAG" >/dev/null; then
     t "Could not add the firewall rule for port $new. SSH was not changed." "无法添加端口 $new 的防火墙规则，SSH 未改动。"
     return 1
   fi
   if [ "$new" != "$old" ]; then
     if ! set_ssh_port "$new"; then
-      ufw delete allow "$new/tcp" >/dev/null 2>&1
-      ufw allow "$old/tcp" comment "$SSH_TAG" >/dev/null
+      if [ -n "$fw" ]; then
+        ufw delete allow "$new/tcp" >/dev/null 2>&1
+        ufw allow "$old/tcp" comment "$SSH_TAG" >/dev/null
+      fi
       if port_busy "$old"; then
         t "Could not move SSH to $new. Everything was put back: SSH is still on $old and open to everyone." "无法将 SSH 改到 $new，已全部还原：SSH 仍在 $old 且对全网开放。"
       else
@@ -279,10 +324,12 @@ step_ssh() {
       fi
       return 1
     fi
-    drop_ssh_rules "$old"
+    if [ -n "$fw" ]; then drop_ssh_rules "$old"; fi
     t "SSH now listens on port $new. Keep this session open and test a NEW connection first:  ssh -p $new user@server" "SSH 现在监听端口 $new。请保持当前会话不要关闭，先用新端口另开一个连接测试：ssh -p $new 用户@服务器"
   fi
-  if [ "$expose" = n ]; then
+  if [ -z "$fw" ]; then
+    t "ufw is not in use on this server, so no firewall rule was changed. If your provider has a firewall, allow port $new there." "本机没有使用 ufw，未改动任何防火墙规则。如果服务商有防火墙，请在那里放行端口 $new。"
+  elif [ "$expose" = n ]; then
     drop_ssh_rules "$new"
     t "SSH port $new is reachable from whitelisted addresses only." "SSH 端口 $new 仅白名单地址可访问。"
   else
@@ -313,8 +360,16 @@ fw_list() {   # state first, then every rule with its number (saved rules when u
 }
 
 step_enable() {
-  local a other
-  ssh_gate || return 1
+  local a other p add=
+  need_ufw || return 0
+  p=$(ssh_port)
+  # ufw is off and no rule covers SSH (the SSH step was skipped): SSH is open to everyone right now,
+  # so enabling adds a rule that keeps it that way. In every other case the gate decides.
+  if ! ufw_active && port_busy "$p" && ! grep -qE "$(ssh_rule_pat "$p")|$WL_TAG" <<<"$(ufw show added 2>/dev/null)"; then
+    add=1
+  else
+    ssh_gate || return 1
+  fi
   other=$(grep '^ufw ' <<<"$(ufw show added 2>/dev/null)" | grep -v 'toolww-')
   if [ -n "$other" ]; then
     t "Rules NOT created by this tool. They stay in force, delete them by hand if unwanted:" "以下规则不是本工具创建的，它们仍然生效，如不需要请手动删除："
@@ -322,8 +377,14 @@ step_enable() {
   fi
   t "Listening on public addresses right now. Whatever is not allowed by a rule becomes unreachable from outside:" "当前在公网地址上监听的端口。未被规则放行的，启用后外部将无法访问："
   ss -tulnH 2>/dev/null | awk '$5 !~ /^(127\.|\[::1\])/ { print "  " $1, $5 }' | sort -u
+  if [ -n "$add" ]; then
+    t "No rule allows SSH port $p yet. One will be added so that SSH stays open to everyone, as it is now." "目前没有规则放行 SSH 端口 $p。启用时会添加一条，让 SSH 像现在一样对全网开放。"
+  fi
   ask a "Enable ufw now and at every boot? [Enter/y = yes, n = no]:" "现在启用 ufw 并设为开机自启？[回车/y = 启用，n = 不启用]："
   if is_no "$a"; then return 0; fi
+  if [ -n "$add" ] && ! ufw allow "$p/tcp" comment "$SSH_TAG" >/dev/null; then
+    t "Could not add the rule for SSH port $p. ufw was NOT enabled." "无法添加 SSH 端口 $p 的规则，未启用 ufw。"; return 1
+  fi
   if ufw_on; then
     t "ufw is active and starts at boot." "ufw 已启用并设为开机自启。"
   else
@@ -331,13 +392,13 @@ step_enable() {
   fi
 }
 
-opt_base() {
-  fw_base || return 1
-  step_timezone
-  step_swap
-  step_whitelist
-  step_ssh
-  step_enable
+opt_base() {   # every step waits for its own go-ahead, and a step that fails does not stop the ones after it
+  if step_go "Step 1/6: firewall rules. Sets ufw to deny incoming and allow outgoing, and allows 443/tcp from Cloudflare. This does NOT switch ufw on." "步骤 1/6：防火墙规则。将 ufw 设为拒绝入站、允许出站，并对 Cloudflare 放行 443/tcp。这一步不会开启 ufw。"; then fw_base || failed; fi
+  if step_go "Step 2/6: timezone." "步骤 2/6：时区。"; then step_timezone; fi
+  if step_go "Step 3/6: swap. Creates a swap file when the server has none." "步骤 3/6：swap。服务器没有 swap 时创建一个 swap 文件。"; then step_swap || failed; fi
+  if step_go "Step 4/6: whitelist. Adds ufw rules that let the addresses you name reach every port." "步骤 4/6：白名单。添加 ufw 规则，让你指定的地址可以访问所有端口。"; then step_whitelist; fi
+  if step_go "Step 5/6: SSH port. Moves SSH to another port." "步骤 5/6：SSH 端口。把 SSH 改到其他端口。"; then step_ssh || failed; fi
+  if step_go "Step 6/6: switch ufw on, now and at every boot." "步骤 6/6：开启 ufw，并设为开机自启。"; then step_enable || failed; fi
 }
 
 keep_installed() {   # $1 = node | docker; true when it is there already and should not be installed again
@@ -555,11 +616,9 @@ opt_ufw() {
 # ---------- 7: swap quick commands ----------
 swap_resize() {
   local old=0
-  if swap_active && ! swap_is_ours; then
-    t "The active swap is not $SWAP_FILE, so this tool leaves it alone:" "当前活跃的 swap 不是 $SWAP_FILE，本工具不会改动它："
-    swapon --show; return 1
-  fi
+  if ! swap_target; then not_a_file; return 1; fi
   if [ -e "$SWAP_FILE" ]; then old=$(($(stat -c %s "$SWAP_FILE") / 1048576)); fi
+  t "Swap file: $SWAP_FILE, now $old MB" "swap 文件：$SWAP_FILE，当前 $old MB"
   swap_size_mb "$old" || return 1
   # what is in swap has to fit back into RAM before the file can go
   if swap_active && ! swapoff "$SWAP_FILE"; then
@@ -575,16 +634,15 @@ swap_resize() {
 
 swap_priority() {
   local p
-  if ! swap_active || ! swap_is_ours; then
-    t "This needs $SWAP_FILE to be the active swap. Create it with option 2, or 2 in this menu." "需要 $SWAP_FILE 是当前活跃的 swap。请先用选项 2 或本菜单的 2 创建。"; return 1
-  fi
+  if ! swap_active; then t "No swap is active. Create one first: 2 in this menu." "当前没有活跃的 swap。请先用本菜单的 2 创建。"; return 1; fi
+  if ! swap_target; then not_a_file; return 1; fi
+  t "Swap file: $SWAP_FILE" "swap 文件：$SWAP_FILE"
   ask p "Priority 0-32767, higher is used first [Enter = system default]:" "优先级 0-32767，数值越大越优先使用 [回车 = 系统默认]："
   if [ -n "$p" ]; then
     if ! [[ "$p" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -gt 32767 ]; then t "Not a priority (0-32767): $p" "不是有效优先级（0-32767）：$p"; return 1; fi
     p=$((10#$p))
   fi
-  fstab_swap || return 1
-  sed -i -E "s|^/swapfile[[:space:]].*|/swapfile none swap sw${p:+,pri=$p} 0 0|" "$R/etc/fstab" || return 1
+  fstab_swap && fstab_pri "$p" || return 1
   # a priority only takes effect when the swap is switched on again
   if ! swapoff "$SWAP_FILE"; then
     t "Saved in /etc/fstab, but the swap could not be switched off now (not enough free memory?). It applies after a reboot." "已写入 /etc/fstab，但现在无法关闭 swap（可用内存不足？）。重启后生效。"; return 1
