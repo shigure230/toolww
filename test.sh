@@ -8,16 +8,18 @@ trap 'rm -rf "$T"' EXIT
 fails=0
 
 setup() {
-  rm -rf "$T/root"; mkdir -p "$T/root/etc/ssh/sshd_config.d"
+  rm -rf "$T/root" "$T/swapstate"; mkdir -p "$T/root/etc/ssh/sshd_config.d" "$T/root/root"
   printf 'Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n' >"$T/root/etc/ssh/sshd_config"
   : >"$T/root/etc/fstab"; : >"$T/log"
-  export TOOLWW_TEST=1 TOOLWW_ROOT="$T/root" LOG="$T/log" SSH_BROKEN="" UFW_ACTIVE=""
+  export T TOOLWW_TEST=1 TOOLWW_ROOT="$T/root" LOG="$T/log" SSH_BROKEN="" UFW_ACTIVE=""
 }
 
 ufw() {
   echo "ufw $*" >>"$LOG"
   case "$*" in
     "show added") grep -E '^ufw allow' "$LOG" ;;
+    "status numbered") printf '%s\n' "Status: active" "" "     To       Action    From" \
+      "[ 1] 443/tcp  ALLOW IN  198.51.100.0/24  # toolww-cloudflare" "[ 2] 22/tcp   ALLOW IN  Anywhere  # toolww-ssh" ;;
     status*) if [ -n "${UFW_ACTIVE:-}" ]; then echo "Status: active"; else echo "Status: inactive"; fi ;;
   esac
   return 0
@@ -46,7 +48,17 @@ curl() {
 }
 systemctl() { echo "systemctl $*" >>"$LOG"; [ "$1" != is-active ]; }
 timedatectl() { echo "timedatectl $*" >>"$LOG"; [ "$1" = show ] && echo UTC; return 0; }
-swapon() { echo "swapon $*" >>"$LOG"; }
+swapon() {   # remembers in $T/swapstate whether the swap file is on
+  echo "swapon $*" >>"$LOG"
+  case "$*" in
+    --show=NAME*) [ -e "$T/swapstate" ] && echo "$TOOLWW_ROOT/swapfile" ;;
+    --show*) [ -e "$T/swapstate" ] && echo "$TOOLWW_ROOT/swapfile file 10M 0B -2" ;;
+    *) : >"$T/swapstate" ;;
+  esac
+  return 0
+}
+swapoff() { echo "swapoff $*" >>"$LOG"; rm -f "$T/swapstate"; }
+ip() { case "$*" in *-4*) echo "2: eth0 inet 198.51.100.7/24 brd 198.51.100.255 scope global eth0" ;; *-6*) echo "2: eth0 inet6 2001:db8::7/64 scope global" ;; esac; }
 mkswap() { :; }
 apt-get() { echo "apt-get $*" >>"$LOG"; }
 sleep() { :; }
@@ -54,20 +66,20 @@ node() { echo v24.0.0; }
 npm() { echo 11.0.0; }
 docker() { case "$1" in --version) echo "Docker version 29.0.0" ;; compose) echo "Docker Compose version v5.0.0" ;; esac; }
 python3 -c '' 2>/dev/null || python3() { python "$@"; }   # Windows Git Bash has no python3
-export -f ufw sshd ss curl systemctl timedatectl swapon mkswap apt-get sleep node npm docker
+export -f ufw sshd ss curl systemctl timedatectl swapon swapoff ip mkswap apt-get sleep node npm docker
 declare -F python3 >/dev/null && export -f python3
 
 run()  { printf '%s\n' "$@" | bash ./toolww.sh >"$T/out" 2>&1; }
 want() { if ! grep -qE -- "$1" "$2"; then echo "FAIL: expected /$1/ in ${2##*/}"; fails=$((fails + 1)); fi; }
 deny() { if grep -qE -- "$1" "$2"; then echo "FAIL: unexpected /$1/ in ${2##*/}"; fails=$((fails + 1)); fi; }
 
-# 1: Chinese, option 2 with every default, one whitelisted address, random SSH port, then status
-setup
-run 2 2 "" "" "" 0.01 203.0.113.5 y "" "" "" "" 6 5 9
+# 1: Chinese (remembered from an earlier run), option 2 with every default, one whitelisted address, random SSH port, then status
+setup; echo zh >"$TOOLWW_ROOT/root/.toolww-lang"
+run 2 "" "" 0.01 203.0.113.5 y "" "" "" "" 8 5 9
 want '^ufw default deny incoming$' "$LOG"
 want '^ufw default allow outgoing$' "$LOG"
 [ "$(grep -c 'to any port 443 comment toolww-cloudflare' "$LOG")" = 22 ] || { echo "FAIL: expected 22 Cloudflare rules"; fails=$((fails + 1)); }
-want '^ufw allow 123/udp' "$LOG"
+deny '123/udp' "$LOG"   # the NTP step is gone
 want '^timedatectl set-timezone -- Asia/Tokyo$' "$LOG"
 want '^/swapfile none swap sw 0 0$' "$TOOLWW_ROOT/etc/fstab"
 want '^ufw allow from 203\.0\.113\.5 comment toolww-whitelist$' "$LOG"
@@ -79,7 +91,10 @@ want '^ufw delete allow 22/tcp$' "$LOG"
 want '^ufw --force enable$' "$LOG"
 want '^systemctl enable ufw$' "$LOG"
 want '随机端口' "$T/out"
-want '^== Firewall ==$' "$T/out"   # option 6 switched back to English before the status page
+want '^== Firewall ==$' "$T/out"   # option 8 switched to English before the status page
+want '^en$' "$TOOLWW_ROOT/root/.toolww-lang"   # and the choice is remembered
+want '^IPv4: 198\.51\.100\.7$' "$T/out"
+want '^IPv6: 2001:db8::7$' "$T/out"
 want '^node v24\.0\.0$' "$T/out"
 want '^npm 11\.0\.0$' "$T/out"
 want '^Docker Compose version v5\.0\.0$' "$T/out"
@@ -88,12 +103,10 @@ want '^Docker Compose version v5\.0\.0$' "$T/out"
 
 # 2: English, refuse to close SSH when nothing is whitelisted, bad inputs are asked again, ufw left off
 setup
-run "" 2 n "" n "999.1.1.1" "203.0.113.5/0" "" abc 70000 2222 n n 9
+run 2 "" n "999.1.1.1" "203.0.113.5/0" "" abc 70000 2222 n n 9
 want '^ufw allow 2222/tcp comment toolww-ssh$' "$LOG"
 deny 'ufw delete allow 2222' "$LOG"
 deny 'ufw allow from' "$LOG"
-deny '^ufw allow 123/udp' "$LOG"
-want '^ufw delete allow 123/udp$' "$LOG"
 deny 'force enable' "$LOG"
 deny 'swapfile' "$TOOLWW_ROOT/etc/fstab"
 want 'Not a valid address: 999.1.1.1' "$T/out"
@@ -102,7 +115,7 @@ want 'would lock you out' "$T/out"
 
 # 3: sshd never comes up on the new port -> config restored, old port stays open
 setup; export SSH_BROKEN=1
-run "" 2 "" "" n "" 2222 "" n 9
+run 2 "" n "" 2222 "" n 9
 want '^Port 22$' "$TOOLWW_ROOT/etc/ssh/sshd_config"
 [ ! -e "$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf" ] || { echo "FAIL: drop-in left behind"; fails=$((fails + 1)); }
 want '^ufw allow 22/tcp comment toolww-ssh$' "$LOG"
@@ -112,7 +125,7 @@ want 'Everything was put back' "$T/out"
 
 # 4: a range is stored the way ufw reads it; fstab without a final newline is not corrupted; whitelist-only SSH
 setup; printf 'UUID=x / ext4 defaults 0 1' >"$TOOLWW_ROOT/etc/fstab"
-run "" 2 "" "" "" 0.01 203.0.113.77/24 "" "" 22 n y "" 9
+run 2 "" "" 0.01 203.0.113.77/24 "" "" 22 n y "" 9
 want '^ufw allow from 203\.0\.113\.0/24 comment toolww-whitelist$' "$LOG"
 want '^UUID=x / ext4 defaults 0 1$' "$TOOLWW_ROOT/etc/fstab"
 want '^/swapfile none swap sw 0 0$' "$TOOLWW_ROOT/etc/fstab"
@@ -123,7 +136,7 @@ want '^ufw --force enable$' "$LOG"
 
 # 5: the config says 2222 but nothing listens there -> the firewall must stay off
 setup; export SSH_BROKEN=1; echo "Port 2222" >"$TOOLWW_ROOT/etc/ssh/sshd_config"
-run "" 2 "" "" n "" 2222 "" "" 9
+run 2 "" n "" 2222 "" "" 9
 want 'ufw was NOT enabled' "$T/out"
 deny 'force enable' "$LOG"
 
@@ -131,7 +144,7 @@ deny 'force enable' "$LOG"
 setup; export UFW_ACTIVE=1
 echo "Port 50000" >"$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf"; echo "#toolww# Port 22" >"$TOOLWW_ROOT/etc/ssh/sshd_config"
 echo "ufw allow from 203.0.113.5 comment toolww-whitelist" >"$LOG"
-run "" 2 "" "" n "" "" "" "" 9
+run 2 "" n "" "" "" "" 9
 want '^Port 50000$' "$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf"
 deny 'systemctl restart' "$LOG"
 deny '^ufw allow [0-9]+/tcp' "$LOG"
@@ -140,7 +153,7 @@ want '^ufw --force enable$' "$LOG"
 
 # 7: Node.js and Docker already installed -> versions shown, Enter does not reinstall, y does
 setup
-run "" 3 "" 4 "" 3 y 9
+run 3 "" 4 "" 3 y 9
 want 'Already installed' "$T/out"
 [ "$(grep -c 'install -y nodejs' "$LOG")" = 1 ] || { echo "FAIL: nodejs should be installed exactly once (only after y)"; fails=$((fails + 1)); }
 deny 'docker-ce' "$LOG"
@@ -148,10 +161,79 @@ want '^npm 11\.0\.0$' "$T/out"
 
 # 8: option 10 deletes the script file it was started from, and only after the question
 cp toolww.sh "$T/copy.sh"
-printf '%s\n' "" 10 n 10 "" | bash "$T/copy.sh" >"$T/out" 2>&1
+echo zh >"$TOOLWW_ROOT/root/.toolww-lang"
+printf '%s\n' 8 10 n 10 "" | bash "$T/copy.sh" >"$T/out" 2>&1
 [ ! -e "$T/copy.sh" ] || { echo "FAIL: option 10 did not delete the script"; fails=$((fails + 1)); }
 [ -e toolww.sh ] || { echo "FAIL: the real script is gone"; fails=$((fails + 1)); }
+[ ! -e "$TOOLWW_ROOT/root/.toolww-lang" ] || { echo "FAIL: the language file was left behind"; fails=$((fails + 1)); }
 # prompts are not printed without a terminal, so count the menu: shown twice means the first answer (n) cancelled
 [ "$(grep -c '^10) Delete this script$' "$T/out")" = 2 ] || { echo "FAIL: n should cancel the first delete"; fails=$((fails + 1)); }
+
+# 9: ufw quick commands
+setup; export UFW_ACTIVE=1
+run 6 1 \
+  2 1 y \
+  2 2 "" \
+  2 7 \
+  3 203.0.113.9 1 8000-8100 \
+  3 203.0.113.77/24 "" "" \
+  4 8080 "" "" \
+  4 9000-9001 y 203.0.113.9 \
+  4 53 2 "" \
+  3 203.0.113.9 3 \
+  3 not-an-ip \
+  5 "" \
+  6 9
+want '^ufw --force delete 1$' "$LOG"
+deny '^ufw --force delete 2$' "$LOG"          # Enter keeps the rule
+want 'lock you out' "$T/out"                  # rule 2 is the SSH rule
+want 'There is no rule 7' "$T/out"
+want '^ufw allow proto tcp from 203\.0\.113\.9 to any port 8000:8100 comment toolww-quick$' "$LOG"
+want '^ufw allow from 203\.0\.113\.0/24 to any comment toolww-whitelist$' "$LOG"   # all ports, all protocols = whitelist
+want '^ufw allow 8080 comment toolww-quick$' "$LOG"
+want '^ufw allow proto tcp from 203\.0\.113\.9 to any port 9000:9001 comment toolww-quick$' "$LOG"   # a range needs a protocol:
+want '^ufw allow proto udp from 203\.0\.113\.9 to any port 9000:9001 comment toolww-quick$' "$LOG"   # one rule each
+want '^ufw allow 53/udp comment toolww-quick$' "$LOG"
+want 'before.rules' "$T/out"                  # icmp: explained, no rule
+deny 'icmp' "$LOG"
+want 'Not a valid address: not-an-ip' "$T/out"
+[ "$(grep -c '^ufw allow' "$LOG")" = 6 ] || { echo "FAIL: expected exactly 6 allow rules"; fails=$((fails + 1)); }
+want '^ufw disable$' "$LOG"                   # it was on, Enter turns it off
+
+# 9b: turning ufw on is refused until SSH is allowed
+setup
+run 6 5 "" 4 22 1 "" 5 "" 5 n 6 9
+want 'ufw was NOT enabled' "$T/out"
+want '^ufw allow 22/tcp comment toolww-quick$' "$LOG"
+[ "$(grep -c '^ufw --force enable$' "$LOG")" = 1 ] || { echo "FAIL: ufw should be enabled exactly once (after the SSH rule)"; fails=$((fails + 1)); }
+deny '^ufw disable$' "$LOG"
+
+# 10: swap quick commands: create, set a priority, back to default, then resize
+setup
+run 7 1 2 0.01 3 100 3 40000 3 "" 4 9
+want '^Active: no$' "$T/out"
+want '^swapon -p 100 ' "$LOG"
+want 'Not a priority' "$T/out"
+[ "$(grep -c '^swapoff ' "$LOG")" = 2 ] || { echo "FAIL: expected swapoff twice (one per priority change)"; fails=$((fails + 1)); }
+want '^/swapfile none swap sw 0 0$' "$TOOLWW_ROOT/etc/fstab"
+[ "$(grep -c swapfile "$TOOLWW_ROOT/etc/fstab")" = 1 ] || { echo "FAIL: fstab should hold one swap line"; fails=$((fails + 1)); }
+[ "$(stat -c %s "$TOOLWW_ROOT/swapfile")" = $((10 * 1048576)) ] || { echo "FAIL: swap file should be 10 MB"; fails=$((fails + 1)); }
+: >"$LOG"
+run 7 3 7 2 0.02 4 9      # priority 7, then resize: the new file must come up with that priority
+want '^/swapfile none swap sw,pri=7 0 0$' "$TOOLWW_ROOT/etc/fstab"
+[ "$(stat -c %s "$TOOLWW_ROOT/swapfile")" = $((20 * 1048576)) ] || { echo "FAIL: swap file should be 20 MB after the resize"; fails=$((fails + 1)); }
+[ "$(grep -c '^swapon -p 7 ' "$LOG")" = 2 ] || { echo "FAIL: priority 7 should be used for both activations"; fails=$((fails + 1)); }
+
+# 11: ufw missing -> asked before installing; n leaves everything alone
+setup
+( unset -f ufw; PATH=/nonexistent:$PATH; hash -r; command -v ufw >/dev/null 2>&1 ) && skip_ufw=1 || skip_ufw=
+if [ -z "$skip_ufw" ]; then
+  ( unset -f ufw; run 6 n 2 n 5 n 9 )
+  deny 'install -y ufw' "$LOG"
+  want '^ufw is not installed$' "$T/out"   # the status page asked too, and n was respected
+  want 'did NOT finish' "$T/out"
+  ( unset -f ufw; run 6 "" 9 )
+  want 'apt-get .*install -y ufw' "$LOG"
+fi
 
 if [ "$fails" = 0 ]; then echo "all checks passed"; else echo "$fails check(s) failed"; cat "$T/out"; exit 1; fi

@@ -18,7 +18,7 @@ Next time:
 bash ~/toolww.sh
 ```
 
-The script first asks for a language (Enter = English, `2` = 简体中文), then shows the menu. Nothing changes until you pick an option. Every question shows its default in brackets, and pressing Enter takes that default.
+The script opens straight on the main menu, in English. Option 8 switches to 简体中文 and back, and the choice is remembered for the next run. Nothing changes until you pick an option. Every question shows its default in brackets, and pressing Enter takes that default.
 
 ## Menu
 
@@ -27,9 +27,11 @@ The script first asks for a language (Enter = English, `2` = 简体中文), then
 | 1 | Update the system and install common tools |
 | 2 | Firewall, timezone, swap, whitelist, SSH port |
 | 3 | Install Node.js, latest LTS |
-| 4 | Install Docker Engine |
-| 5 | Show the current state |
-| 6 | Switch between English and 简体中文 |
+| 4 | Install Docker Engine, latest stable |
+| 5 | Show IP, ufw, timezone, swap, SSH port, Node.js and Docker versions |
+| 6 | ufw quick commands |
+| 7 | swap quick commands |
+| 8 | Switch between English and 简体中文 |
 | 9 | Quit |
 | 10 | Delete this script |
 
@@ -41,16 +43,15 @@ The script first asks for a language (Enter = English, `2` = 简体中文), then
 
 If another apt process holds the package lock, which is common in the first minutes after a new server boots, the script waits up to 10 minutes for it instead of failing.
 
-## 2. ufw / swap / SSH
+## 2. ufw / swap / SSH port
 
 The steps run in this order. ufw is only switched on at the very end, so stopping halfway leaves the firewall as it was.
 
 ### 2.1 Base firewall rules
 
-- Installs `ufw` if it is missing.
+- If `ufw` is not installed, says so and asks whether to install it (Enter or `y` installs, `n` cancels this option).
 - Default policy: deny incoming, allow all outgoing.
 - Downloads Cloudflare's current IPv4 and IPv6 ranges from `cloudflare.com/ips-v4` and `ips-v6` and allows `443/tcp` from each of them. If the download fails, or any line is not a range or is implausibly wide, the 443 rules are left untouched.
-- Asks whether to open `123/udp` (NTP) to everyone. Enter or `y` opens it, `n` leaves it closed and removes the rule if an earlier run added it.
 
 ### 2.2 Timezone
 
@@ -61,7 +62,7 @@ Asks for a timezone such as `Europe/Berlin`. Enter sets `Asia/Tokyo`. An unknown
 - If swap is already active it is shown and nothing changes.
 - Otherwise asks whether to create one (Enter = yes, `n` = skip), then for the size in GB (Enter = 4, 1 GB = 1024 MB, decimals allowed).
 - Creates `/swapfile` with permissions `600`, turns it on, and adds it to `/etc/fstab` so it comes back after a reboot.
-- Priority and `vm.swappiness` are left at the system defaults.
+- Priority and `vm.swappiness` are left at the system defaults. Option 7 changes the size or the priority later.
 - Refuses when the size would leave less than 1 GB of disk free, or when `/swapfile` already exists.
 
 ### 2.4 Whitelist
@@ -96,7 +97,7 @@ Downloads NodeSource's `setup_lts.x` script completely, runs it to add the repos
 
 ## 4. Docker
 
-If Docker is already installed, its versions are shown and the script asks whether to install again. Enter or `n` leaves it alone. Otherwise it follows the [official steps for Ubuntu](https://docs.docker.com/engine/install/ubuntu/):
+If Docker is already installed, its versions are shown and the script asks whether to install again. Enter or `n` leaves it alone. Otherwise it follows the [official steps for Ubuntu](https://docs.docker.com/engine/install/ubuntu/), which install the latest stable release (Docker Engine has no LTS line):
 
 1. If conflicting packages are installed (`docker.io`, `docker-compose`, `podman-docker`, `containerd`, `runc`, ...), lists them and asks first (Enter or `y` removes them, `n` cancels the installation).
 2. Adds Docker's GPG key to `/etc/apt/keyrings/docker.asc` and the repository to `/etc/apt/sources.list.d/docker.sources`.
@@ -107,17 +108,51 @@ Compose is installed as a plugin, so the command is `docker compose` with a spac
 
 ## 5. Show the current state
 
-Changes nothing. Prints:
+Changes nothing, with one exception: if `ufw` is not installed, it says so and asks whether to install it (`n` skips). Prints, in this order:
 
+- IP: the IPv4 and IPv6 addresses on the server's own network interfaces. No outside service is contacted, so a server behind NAT shows its internal address.
 - Firewall: active or inactive, default policies, whether it starts at boot, and the rules with their numbers
 - Timezone
 - Swap: active or not, size, used, priority, whether it is in `/etc/fstab`, and `vm.swappiness`
 - SSH port
 - Node.js and npm versions, Docker and Docker Compose versions, or "not installed"
 
+## 6. ufw quick commands
+
+A submenu. After each command you are back in this submenu. If `ufw` is not installed, the script says so and asks whether to install it.
+
+1. **Show ufw status and list all rules.** Active or inactive, default policies, whether it starts at boot, then every rule with its number. While ufw is off its rules have no numbers, so the saved rules are listed instead.
+2. **Delete a rule by number.** Shows the list, asks for a number, prints that rule, and deletes it only after `y` (Enter or `n` keeps it). If the rule looks like the one that lets you reach SSH, a warning is printed first.
+3. **Allow an address.** Type an IPv4 or IPv6 address or range; the script says which it is. Then:
+   - Protocol: Enter or `y` = all, `1` = tcp, `2` = udp, `3` = icmp.
+   - Ports: Enter or `y` = all, or one port such as `8080`, or a range such as `8000-8100`.
+
+   All protocols and all ports for an address is the same as a whitelist entry from option 2, and is stored as one.
+4. **Allow a port.** Type a port or a range, then the protocol (Enter = all, `1` = tcp, `2` = udp, `3` = icmp), then a source address (Enter = everyone, IPv4 and IPv6).
+5. **Turn ufw on or off.** Detects the current state and asks to switch it; Enter or `y` confirms. Turning it on runs the same SSH check as option 2 and is refused when it would cut SSH off. The status is shown afterwards.
+6. Back to the main menu.
+
+Two things ufw itself decides:
+
+- A port range needs a protocol. With "all" and a range, the script adds one rule for tcp and one for udp.
+- ufw rules cannot name ICMP. Ping is already accepted from everyone by ufw's built-in rules in `/etc/ufw/before.rules`, so choosing `3` explains this and adds nothing.
+
+## 7. swap quick commands
+
+A submenu. After each command you are back in this submenu. These commands only manage `/swapfile`; if the active swap is something else, such as a partition, it is left alone.
+
+1. **Show the swap status.** Active or not, size, used, priority, the `/etc/fstab` entry and `vm.swappiness`.
+2. **Change the swap size.** Asks for the new size in GB (Enter = 4), switches the current swap off, replaces the file and switches it on again with the same priority. Creates the swap if there is none. Switching off needs enough free memory to take back what is in swap; if that fails, nothing is changed.
+3. **Set the swap priority.** A number from 0 to 32767, higher is used first; Enter goes back to the system default. The value is written to `/etc/fstab` and applied at once by switching the swap off and on.
+4. Back to the main menu.
+
+## 8. Language
+
+Switches between English and 简体中文. The choice is stored in `/root/.toolww-lang` and used the next time the script starts.
+
 ## 10. Delete this script
 
-Asks first (Enter or `y` deletes, `n` cancels), removes the script file and quits. Everything the script has already set up stays as it is. To get the script back, run the download command again.
+Asks first (Enter or `y` deletes, `n` cancels), removes the script file and the saved language choice, and quits. Everything the script has already set up stays as it is. To get the script back, run the download command again.
 
 ## Good to know
 
@@ -125,8 +160,9 @@ Asks first (Enter or `y` deletes, `n` cancels), removes the script file and quit
 - If your provider has its own firewall or security group, allow the new SSH port there as well, or the new port will not be reachable.
 - Firewall rules that existed before are not removed. An old `ufw allow 443` keeps the server open to everyone; option 2 lists such rules before enabling.
 - Ports published by Docker containers bypass ufw. Bind them to `127.0.0.1` or filter them in the `DOCKER-USER` chain.
-- Run option 2 again to pick up new Cloudflare ranges. Ranges Cloudflare has retired are not removed; delete them with `ufw delete <number>` using the numbers from option 5.
-- Rules added by this script carry a comment starting with `toolww-`, so they are easy to tell apart.
+- Run option 2 again to pick up new Cloudflare ranges. Ranges Cloudflare has retired are not removed; delete them in option 6.
+- Rules added by this script carry a comment starting with `toolww-`, so they are easy to tell apart: `toolww-cloudflare`, `toolww-whitelist`, `toolww-ssh`, and `toolww-quick` for rules from option 6.
+- Earlier versions could open `123/udp` (comment `toolww-ntp`). Time sync does not need it; delete that rule in option 6 if you have it.
 - `bash test.sh` runs the script against fake commands and changes nothing.
 
 ## License

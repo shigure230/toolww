@@ -6,7 +6,9 @@ umask 022
 
 R="${TOOLWW_ROOT:-}"   # test hook: prefix for the files this script writes
 SSH_CONF="$R/etc/ssh/sshd_config.d/00-toolww.conf"
-CF_TAG=toolww-cloudflare WL_TAG=toolww-whitelist SSH_TAG=toolww-ssh
+SWAP_FILE="$R/swapfile"
+LANG_FILE="$R/root/.toolww-lang"   # remembers the language picked in the menu
+CF_TAG=toolww-cloudflare WL_TAG=toolww-whitelist SSH_TAG=toolww-ssh QUICK_TAG=toolww-quick
 L=en
 
 t()      { if [ "$L" = zh ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
@@ -16,6 +18,14 @@ is_yes() { case "$1" in y|Y) return 0 ;; esac; return 1; }
 # a fresh VPS is often still running its own first-boot apt job: wait for the lock instead of failing
 apt_get() { apt-get -o DPkg::Lock::Timeout=600 "$@"; }
 failed()  { t "That step did NOT finish. See the messages above." "该步骤未完成，请查看上面的信息。"; }
+unknown() { t "Unknown choice: $1" "无效选项：$1"; }
+need_ufw() {   # true when ufw is there, or the user agreed to install it
+  if command -v ufw >/dev/null 2>&1; then return 0; fi
+  local a
+  ask a "ufw is not installed. Install it now? [Enter/y = install, n = cancel]:" "未安装 ufw，是否现在安装？[回车/y = 安装，n = 取消]："
+  if is_no "$a"; then return 1; fi
+  apt_get install -y ufw
+}
 
 # ---------- 1: update ----------
 opt_update() {
@@ -61,26 +71,18 @@ show_docker() {
 }
 
 fw_base() {
-  command -v ufw >/dev/null 2>&1 || apt_get install -y ufw || return 1
+  need_ufw || return 1
   ufw default deny incoming >/dev/null
   ufw default allow outgoing >/dev/null
-  local ranges r a n=0
+  local ranges r n=0
   if ranges=$(cf_ranges); then
-    # shortcut: ranges Cloudflare retires are not removed, delete them by hand (option 5 lists the numbers) if that ever happens
+    # shortcut: ranges Cloudflare retires are not removed, delete them with option 6 if that ever happens
     while read -r r; do
       ufw allow proto tcp from "$r" to any port 443 comment "$CF_TAG" >/dev/null && n=$((n + 1))
     done <<<"$ranges"
     t "443/tcp is open for $n Cloudflare ranges." "已对 $n 个 Cloudflare 网段开放 443/tcp。"
   else
     t "Could not fetch the Cloudflare ranges. The 443 rules were NOT changed." "无法获取 Cloudflare 网段，443 规则未改动。"
-  fi
-  ask a "Open 123/udp to everyone for NTP time sync? [Enter/y = yes, n = no]:" "是否对全网开放 123/udp（NTP 时间同步）？[回车/y = 开放，n = 不开放]："
-  if is_no "$a"; then
-    ufw delete allow 123/udp >/dev/null 2>&1   # a rule left by an earlier run
-    t "123/udp is not open." "未开放 123/udp。"
-  else
-    ufw allow 123/udp comment toolww-ntp >/dev/null
-    t "123/udp is open to everyone (NTP)." "已对全网开放 123/udp（NTP）。"
   fi
 }
 
@@ -102,30 +104,54 @@ fstab_swap() {   # adds the swap line once, and never glued onto an unterminated
   if [ -s "$tab" ] && [ -n "$(tail -c1 "$tab")" ]; then echo >>"$tab" || return 1; fi
   echo "/swapfile none swap sw 0 0" >>"$tab"
 }
-
-step_swap() {
-  local a g mb avail f="$R/swapfile"
-  if swapon --show --noheadings 2>/dev/null | grep -q .; then
-    t "Swap already exists:" "已存在 swap："; swapon --show; return 0
-  fi
-  ask a "No swap found. Create one? [Enter = yes, n = no]:" "未发现 swap，是否创建？[回车 = 创建，n = 跳过]："
-  if is_no "$a"; then return 0; fi
+swap_active()  { swapon --show --noheadings 2>/dev/null | grep -q .; }
+swap_is_ours() { [ "$(swapon --show=NAME --noheadings 2>/dev/null | xargs)" = "$SWAP_FILE" ]; }
+swap_pri()     { sed -nE 's/^\/swapfile[[:space:]].*[[:space:],]pri=([0-9]+).*/\1/p' "$R/etc/fstab" 2>/dev/null | head -n 1; }
+swap_on() {   # with the priority recorded in /etc/fstab, when there is one
+  local p; p=$(swap_pri)
+  if [ -n "$p" ]; then swapon -p "$p" "$SWAP_FILE"; else swapon "$SWAP_FILE"; fi
+}
+swap_size_mb() {   # asks for a size and sets MB; $1 = MB the current swap file gives back when it is replaced
+  local g avail
   ask g "Size in GB, 1 GB = 1024 MB [Enter = 4]:" "大小（GB，1 GB = 1024 MB）[回车 = 4]："
   g=${g:-4}
   if ! [[ "$g" =~ ^[0-9]{1,4}(\.[0-9]{1,3})?$ ]]; then t "Not a number: $g" "不是有效数字：$g"; return 1; fi
-  mb=$(awk -v g="$g" 'BEGIN { printf "%d", g * 1024 }')
-  avail=$(df --output=avail -m "$R/" | tail -n 1 | tr -d ' ')
-  if [ "$mb" -lt 1 ] || [ "$mb" -gt $((avail - 1024)) ]; then
-    t "Size must be above 0 and leave 1 GB of disk free (free now: $avail MB)." "大小必须大于 0，且需保留 1 GB 磁盘空间（当前可用：$avail MB）。"
+  MB=$(awk -v g="$g" 'BEGIN { printf "%d", g * 1024 }')
+  avail=$(($(df --output=avail -m "$R/" | tail -n 1 | tr -d ' ') + ${1:-0}))
+  if [ "$MB" -lt 1 ] || [ "$MB" -gt $((avail - 1024)) ]; then
+    t "Size must be above 0 and leave 1 GB of disk free (available: $avail MB)." "大小必须大于 0，且需保留 1 GB 磁盘空间（可用：$avail MB）。"
     return 1
   fi
-  if [ -e "$f" ]; then t "$f already exists, not touching it." "$f 已存在，不做改动。"; return 1; fi
+}
+make_swap() {   # $1 = MB; creates and enables the swap file, and removes it again if any step fails
+  local f=$SWAP_FILE
   # dd instead of fallocate: a swap file made by fallocate fails on some filesystems
-  if (umask 077; dd if=/dev/zero of="$f" bs=1M count="$mb" status=progress) && chmod 600 "$f" &&
-    mkswap "$f" >/dev/null && swapon "$f" && fstab_swap; then
-    t "Swap of $mb MB is active and will come back after reboot (default priority)." "已启用 $mb MB swap，重启后自动挂载（默认优先级）。"
+  if (umask 077; dd if=/dev/zero of="$f" bs=1M count="$1" status=progress) && chmod 600 "$f" &&
+    mkswap "$f" >/dev/null && swap_on && fstab_swap; then return 0; fi
+  swapoff "$f" 2>/dev/null; rm -f "$f"   # do not leave a multi-GB file behind
+  return 1
+}
+show_swap() {
+  if swap_active; then
+    t "Active: yes" "活跃：是"
+    swapon --show=NAME,TYPE,SIZE,USED,PRIO
   else
-    swapoff "$f" 2>/dev/null; rm -f "$f"   # do not leave a multi-GB file behind
+    t "Active: no" "活跃：否"
+  fi
+  t "In /etc/fstab (comes back after reboot): $(grep -cE '^[^#].*[[:space:]]swap[[:space:]]' "$R/etc/fstab" 2>/dev/null || true) entry(ies)" "/etc/fstab 中的条目（重启后自动挂载）：$(grep -cE '^[^#].*[[:space:]]swap[[:space:]]' "$R/etc/fstab" 2>/dev/null || true) 条"
+  t "vm.swappiness: $(cat /proc/sys/vm/swappiness 2>/dev/null)" "vm.swappiness：$(cat /proc/sys/vm/swappiness 2>/dev/null)"
+}
+
+step_swap() {
+  local a
+  if swap_active; then t "Swap already exists:" "已存在 swap："; swapon --show; return 0; fi
+  ask a "No swap found. Create one? [Enter = yes, n = no]:" "未发现 swap，是否创建？[回车 = 创建，n = 跳过]："
+  if is_no "$a"; then return 0; fi
+  swap_size_mb 0 || return 1
+  if [ -e "$SWAP_FILE" ]; then t "$SWAP_FILE already exists, not touching it. Option 7 can replace it." "$SWAP_FILE 已存在，不做改动。可用选项 7 替换。"; return 1; fi
+  if make_swap "$MB"; then
+    t "Swap of $MB MB is active and will come back after reboot (default priority)." "已启用 $MB MB swap，重启后自动挂载（默认优先级）。"
+  else
     t "Creating swap failed." "创建 swap 失败。"; return 1
   fi
 }
@@ -250,19 +276,32 @@ step_ssh() {
   fi
 }
 
-step_enable() {
-  local a p rules other
-  p=$(ssh_port); rules=$(ufw show added 2>/dev/null)
-  # last gate: never switch the firewall on while SSH would be unreachable
+ssh_gate() {   # last gate: refuses, with the reason, when switching the firewall on would cut SSH off
+  local p
+  p=$(ssh_port)
   if ! port_busy "$p"; then
     t "sshd is configured for port $p but nothing is listening there. ufw was NOT enabled. Fix SSH first." "sshd 配置的端口是 $p，但该端口没有在监听。未启用 ufw，请先修复 SSH。"
     return 1
   fi
-  if ! grep -qE "$(ssh_rule_pat "$p")|$WL_TAG" <<<"$rules"; then
-    t "No firewall rule lets anyone reach SSH port $p. ufw was NOT enabled." "没有任何规则放行 SSH 端口 $p，未启用 ufw。"
+  if ! grep -qE "$(ssh_rule_pat "$p")|$WL_TAG" <<<"$(ufw show added 2>/dev/null)"; then
+    t "No firewall rule lets anyone reach SSH port $p. ufw was NOT enabled. Allow it first: option 2, or \"Allow a port\" in option 6." "没有任何规则放行 SSH 端口 $p，未启用 ufw。请先放行：选项 2，或选项 6 中的“放行端口”。"
     return 1
   fi
-  other=$(grep '^ufw ' <<<"$rules" | grep -v 'toolww-')
+}
+ufw_on()   { ufw --force enable >/dev/null && systemctl enable ufw >/dev/null 2>&1; }
+fw_state() {   # running or not, default policies, and whether it comes up at boot
+  ufw status verbose | sed '/^$/q'
+  t "Starts at boot: $(systemctl is-enabled ufw 2>/dev/null || echo no)" "开机自启：$(systemctl is-enabled ufw 2>/dev/null || echo no)"
+}
+fw_list() {   # state first, then every rule with its number (saved rules when ufw is off, they have no numbers)
+  fw_state
+  if ufw_active; then ufw status numbered | sed '1,/^$/d'; else ufw show added; fi
+}
+
+step_enable() {
+  local a other
+  ssh_gate || return 1
+  other=$(grep '^ufw ' <<<"$(ufw show added 2>/dev/null)" | grep -v 'toolww-')
   if [ -n "$other" ]; then
     t "Rules NOT created by this tool. They stay in force, delete them by hand if unwanted:" "以下规则不是本工具创建的，它们仍然生效，如不需要请手动删除："
     printf '  %s\n' "$other"
@@ -271,7 +310,7 @@ step_enable() {
   ss -tulnH 2>/dev/null | awk '$5 !~ /^(127\.|\[::1\])/ { print "  " $1, $5 }' | sort -u
   ask a "Enable ufw now and at every boot? [Enter/y = yes, n = no]:" "现在启用 ufw 并设为开机自启？[回车/y = 启用，n = 不启用]："
   if is_no "$a"; then return 0; fi
-  if ufw --force enable >/dev/null && systemctl enable ufw >/dev/null 2>&1; then
+  if ufw_on; then
     t "ufw is active and starts at boot." "ufw 已启用并设为开机自启。"
   else
     t "Enabling ufw failed." "启用 ufw 失败。"; return 1
@@ -335,32 +374,224 @@ EOF
 }
 
 # ---------- 5: status ----------
+show_ips() {   # the addresses on this machine's own interfaces; nothing is asked of an outside service
+  local v a
+  for v in 4 6; do
+    a=$(ip -o -"$v" addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | sort -u | xargs)
+    echo "IPv$v: ${a:--}"
+  done
+}
+
 opt_check() {
+  t "== IP ==" "== IP =="
+  show_ips
   t "== Firewall ==" "== 防火墙 =="
-  if command -v ufw >/dev/null 2>&1; then
-    ufw status verbose | sed '/^$/q'   # the header: status and default policies
-    t "Starts at boot: $(systemctl is-enabled ufw 2>/dev/null || echo no)" "开机自启：$(systemctl is-enabled ufw 2>/dev/null || echo no)"
-    if ufw_active; then ufw status numbered | sed '1,/^$/d'; else ufw show added; fi
-  else
-    t "ufw is not installed" "未安装 ufw"
-  fi
+  if need_ufw; then fw_list; else t "ufw is not installed" "未安装 ufw"; fi
   t "== Timezone ==" "== 时区 =="
   timedatectl show -p Timezone --value
   t "== Swap ==" "== Swap =="
-  if swapon --show --noheadings 2>/dev/null | grep -q .; then
-    t "Active: yes" "活跃：是"
-    swapon --show=NAME,TYPE,SIZE,USED,PRIO
-  else
-    t "Active: no" "活跃：否"
-  fi
-  t "In /etc/fstab (comes back after reboot): $(grep -cE '^[^#].*[[:space:]]swap[[:space:]]' "$R/etc/fstab" 2>/dev/null || true) entry(ies)" "/etc/fstab 中的条目（重启后自动挂载）：$(grep -cE '^[^#].*[[:space:]]swap[[:space:]]' "$R/etc/fstab" 2>/dev/null || true) 条"
-  t "vm.swappiness: $(cat /proc/sys/vm/swappiness 2>/dev/null)" "vm.swappiness：$(cat /proc/sys/vm/swappiness 2>/dev/null)"
+  show_swap
   t "== SSH port ==" "== SSH 端口 =="
   ssh_ports
   t "== Node.js ==" "== Node.js =="
   show_node
   t "== Docker ==" "== Docker =="
   show_docker
+}
+
+# ---------- 6: ufw quick commands ----------
+fw_delete() {
+  local n line a p
+  if ! ufw_active; then
+    t "ufw is inactive, so its rules have no numbers. Enable it with option 2 first." "ufw 未启用，规则没有序号。请先用选项 2 启用。"; return 1
+  fi
+  ufw status numbered
+  ask n "Number of the rule to delete [Enter = cancel]:" "要删除的规则序号 [回车 = 取消]："
+  if [ -z "$n" ]; then return 0; fi
+  if ! [[ "$n" =~ ^[0-9]{1,4}$ ]]; then t "Not a rule number: $n" "不是有效序号：$n"; return 1; fi
+  n=$((10#$n))
+  if ! line=$(ufw status numbered | grep -E "^\[ *$n\]"); then t "There is no rule $n." "没有序号为 $n 的规则。"; return 1; fi
+  echo "$line"
+  p=$(ssh_port)
+  if grep -qE "(^|[^0-9])$p(/tcp)?([^0-9]|\$)|$WL_TAG|OpenSSH" <<<"${line#*]}"; then
+    t "WARNING: this may be the rule that lets YOU reach SSH (port $p). Deleting it can lock you out." "警告：这可能正是你连接 SSH（端口 $p）所依赖的规则，删除后可能把自己锁在外面。"
+  fi
+  ask a "Delete this rule? [y = delete, Enter/n = keep]:" "删除这条规则？[y = 删除，回车/n = 保留]："
+  if ! is_yes "$a"; then return 0; fi
+  ufw --force delete "$n"
+}
+
+ask_proto() {   # sets PROTO to "" (all), tcp, udp or icmp
+  local a
+  while :; do
+    ask a "Protocol [Enter/y = all, 1 = tcp, 2 = udp, 3 = icmp]:" "协议 [回车/y = 全部，1 = tcp，2 = udp，3 = icmp]："
+    case "$a" in '' | y | Y) PROTO= ;; 1) PROTO=tcp ;; 2) PROTO=udp ;; 3) PROTO=icmp ;; *) unknown "$a"; continue ;; esac
+    return 0
+  done
+}
+
+ask_ports() {   # sets PORTS to "" (all), N or N:M. With "need" a port is required and Enter cancels (returns 1)
+  local a lo hi need=${1:-}
+  while :; do
+    if [ -n "$need" ]; then
+      ask a "Port or range, like 8080 or 8000-8100 [Enter = cancel]:" "端口或范围，例如 8080 或 8000-8100 [回车 = 取消]："
+      if [ -z "$a" ]; then return 1; fi
+    else
+      ask a "Ports [Enter/y = all, or a port like 8080, or a range like 8000-8100]:" "端口 [回车/y = 全部，或端口号如 8080，或范围如 8000-8100]："
+      case "$a" in '' | y | Y) PORTS=; return 0 ;; esac
+    fi
+    if [[ "$a" =~ ^([0-9]{1,5})([:-]([0-9]{1,5}))?$ ]]; then
+      lo=$((10#${BASH_REMATCH[1]})); hi=$((10#${BASH_REMATCH[3]:-$lo}))
+      if [ "$lo" -ge 1 ] && [ "$hi" -le 65535 ] && [ "$lo" -le "$hi" ]; then
+        if [ "$lo" = "$hi" ]; then PORTS=$lo; else PORTS="$lo:$hi"; fi
+        return 0
+      fi
+    fi
+    t "Not a port or range: $a" "不是有效的端口或范围：$a"
+  done
+}
+
+icmp_note() {
+  t "No rule was added: ufw rules cannot name ICMP. Ping (ICMP echo) is already accepted from everyone by ufw's built-in rules in /etc/ufw/before.rules." "没有添加规则：ufw 的规则不支持指定 ICMP。ping（ICMP echo）已由 ufw 的内置规则（/etc/ufw/before.rules）对所有来源放行。"
+}
+
+ufw_allow() {   # $1 = address or "" for everyone, $2 = protocol or "", $3 = ports or ""
+  local addr=${1:-any} tag=$QUICK_TAG p protos=("$2") rc=0
+  if [ -z "$2$3" ]; then tag=$WL_TAG; fi   # every port and protocol for one address: that is a whitelist entry
+  # ufw wants a protocol with a port range, so "all protocols" becomes one rule each for tcp and udp
+  if [ -z "$2" ] && [[ "$3" == *:* ]]; then protos=(tcp udp); fi
+  for p in "${protos[@]}"; do
+    if [ -z "$1" ]; then
+      ufw allow "$3${p:+/$p}" comment "$tag" || rc=1   # everyone: the short form, 8080 or 8080/tcp
+    else
+      ufw allow ${p:+proto "$p"} from "$addr" to any ${3:+port "$3"} comment "$tag" || rc=1
+    fi
+  done
+  return $rc
+}
+
+fw_allow_addr() {
+  local ip net
+  ask ip "Address to allow, IPv4 or IPv6 (a range like 203.0.113.0/24 works too) [Enter = cancel]:" "要放行的地址，IPv4 或 IPv6（也可以是 203.0.113.0/24 这样的网段）[回车 = 取消]："
+  if [ -z "$ip" ]; then return 0; fi
+  if ! net=$(norm_ip "$ip"); then t "Not a valid address: $ip" "不是有效地址：$ip"; return 1; fi
+  case "$net" in *:*) echo "IPv6: $net" ;; *) echo "IPv4: $net" ;; esac
+  ask_proto
+  if [ "$PROTO" = icmp ]; then icmp_note; return 0; fi
+  ask_ports
+  ufw_allow "$net" "$PROTO" "$PORTS"
+}
+
+fw_allow_port() {
+  local ip net=
+  ask_ports need || return 0
+  ask_proto
+  if [ "$PROTO" = icmp ]; then icmp_note; return 0; fi
+  ask ip "Source address, IPv4 or IPv6 [Enter = everyone]:" "来源地址，IPv4 或 IPv6 [回车 = 对所有 IPv4 和 IPv6 放行]："
+  if [ -n "$ip" ] && ! net=$(norm_ip "$ip"); then t "Not a valid address: $ip" "不是有效地址：$ip"; return 1; fi
+  ufw_allow "$net" "$PROTO" "$PORTS"
+}
+
+fw_toggle() {
+  local a
+  if ufw_active; then
+    ask a "ufw is ON. Turn it off? Every listening port becomes reachable from outside. [Enter/y = turn off, n = keep on]:" "ufw 当前已开启，是否关闭？关闭后所有监听端口都能从外部访问。[回车/y = 关闭，n = 保持开启]："
+    if ! is_no "$a"; then ufw disable >/dev/null || return 1; fi
+  else
+    ask a "ufw is OFF. Turn it on? [Enter/y = turn on, n = keep off]:" "ufw 当前已关闭，是否开启？[回车/y = 开启，n = 保持关闭]："
+    if ! is_no "$a"; then ssh_gate && ufw_on || return 1; fi
+  fi
+  fw_state
+}
+
+opt_ufw() {
+  local a
+  need_ufw || return 1
+  while :; do
+    echo
+    echo "------------- toolww / ufw --------------"
+    t " 1) Show ufw status and list all rules with their numbers" " 1) 显示 ufw 状态并按序号列出所有规则"
+    t " 2) Delete a rule by number" " 2) 按序号删除规则"
+    t " 3) Allow an address" " 3) 放行地址"
+    t " 4) Allow a port" " 4) 放行端口"
+    t " 5) Turn ufw on or off" " 5) 打开或关闭 ufw"
+    t " 6) Back to the main menu" " 6) 回到主菜单"
+    ask a "Choose [1-6]:" "请选择 [1-6]："
+    case "$a" in
+      1) fw_list ;;
+      2) fw_delete || failed ;;
+      3) fw_allow_addr || failed ;;
+      4) fw_allow_port || failed ;;
+      5) fw_toggle || failed ;;
+      6) return 0 ;;
+      '') ;;
+      *) unknown "$a" ;;
+    esac
+  done
+}
+
+# ---------- 7: swap quick commands ----------
+swap_resize() {
+  local old=0
+  if swap_active && ! swap_is_ours; then
+    t "The active swap is not $SWAP_FILE, so this tool leaves it alone:" "当前活跃的 swap 不是 $SWAP_FILE，本工具不会改动它："
+    swapon --show; return 1
+  fi
+  if [ -e "$SWAP_FILE" ]; then old=$(($(stat -c %s "$SWAP_FILE") / 1048576)); fi
+  swap_size_mb "$old" || return 1
+  # what is in swap has to fit back into RAM before the file can go
+  if swap_active && ! swapoff "$SWAP_FILE"; then
+    t "Could not switch the current swap off (not enough free memory?). Nothing was changed." "无法关闭当前 swap（可用内存不足？）。未做任何改动。"; return 1
+  fi
+  rm -f "$SWAP_FILE"
+  if make_swap "$MB"; then
+    t "Swap is now $MB MB." "swap 现在为 $MB MB。"; show_swap
+  else
+    t "Creating the new swap failed. There is NO swap right now, run this step again." "创建新的 swap 失败。当前没有 swap，请重新执行这一步。"; return 1
+  fi
+}
+
+swap_priority() {
+  local p
+  if ! swap_active || ! swap_is_ours; then
+    t "This needs $SWAP_FILE to be the active swap. Create it with option 2, or 2 in this menu." "需要 $SWAP_FILE 是当前活跃的 swap。请先用选项 2 或本菜单的 2 创建。"; return 1
+  fi
+  ask p "Priority 0-32767, higher is used first [Enter = system default]:" "优先级 0-32767，数值越大越优先使用 [回车 = 系统默认]："
+  if [ -n "$p" ]; then
+    if ! [[ "$p" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$p))" -gt 32767 ]; then t "Not a priority (0-32767): $p" "不是有效优先级（0-32767）：$p"; return 1; fi
+    p=$((10#$p))
+  fi
+  fstab_swap || return 1
+  sed -i -E "s|^/swapfile[[:space:]].*|/swapfile none swap sw${p:+,pri=$p} 0 0|" "$R/etc/fstab" || return 1
+  # a priority only takes effect when the swap is switched on again
+  if ! swapoff "$SWAP_FILE"; then
+    t "Saved in /etc/fstab, but the swap could not be switched off now (not enough free memory?). It applies after a reboot." "已写入 /etc/fstab，但现在无法关闭 swap（可用内存不足？）。重启后生效。"; return 1
+  fi
+  if ! swap_on; then
+    t "The swap did not come back on. Run: swapon $SWAP_FILE" "swap 没有重新启用，请执行：swapon $SWAP_FILE"; return 1
+  fi
+  show_swap
+}
+
+opt_swap() {
+  local a
+  while :; do
+    echo
+    echo "------------- toolww / swap -------------"
+    t " 1) Show the swap status" " 1) 查看当前 swap 状态"
+    t " 2) Change the swap size" " 2) 修改 swap 大小"
+    t " 3) Set the swap priority" " 3) 设置 swap 优先级"
+    t " 4) Back to the main menu" " 4) 回到主菜单"
+    ask a "Choose [1-4]:" "请选择 [1-4]："
+    case "$a" in
+      1) show_swap ;;
+      2) swap_resize || failed ;;
+      3) swap_priority || failed ;;
+      4) return 0 ;;
+      '') ;;
+      *) unknown "$a" ;;
+    esac
+  done
 }
 
 # ---------- 10: delete this script ----------
@@ -373,39 +604,44 @@ opt_remove() {
   fi
   ask a "Delete $self? Settings already applied are NOT undone. [Enter/y = delete, n = cancel]:" "删除 $self？已经做过的设置不会被撤销。[回车/y = 删除，n = 取消]："
   if is_no "$a"; then return 0; fi
-  rm -f -- "$self" && t "Deleted. Download it again from the repository whenever you need it." "已删除。需要时可从仓库重新下载。"
+  rm -f -- "$self" "$LANG_FILE" && t "Deleted. Download it again from the repository whenever you need it." "已删除。需要时可从仓库重新下载。"
   exit 0
 }
 
 main() {
   if [ "$EUID" -ne 0 ] && [ -z "${TOOLWW_TEST:-}" ]; then echo "Run as root: sudo bash $0"; exit 1; fi
   local a
-  echo "Language / 语言:  1) English (default)   2) 简体中文"
-  read -r -p "> " a || exit 0
-  if [ "$a" = 2 ]; then L=zh; fi
+  if [ "$(cat "$LANG_FILE" 2>/dev/null)" = zh ]; then L=zh; fi
   while :; do
     echo
     echo "---------------- toolww ----------------"
     t " 1) Update the system, install git vim nano unzip curl" " 1) 更新系统并安装 git vim nano unzip curl"
-    t " 2) ufw / swap / SSH" " 2) ufw / swap / SSH"
+    t " 2) ufw / swap / SSH port" " 2) ufw / swap / SSH Port"
     t " 3) Install Node.js (latest LTS)" " 3) 安装 Node.js（最新长期支持版）"
-    t " 4) Install Docker (official repository)" " 4) 安装 Docker（官方源）"
-    t " 5) Show firewall, timezone, swap, SSH port, Node.js/npm and Docker/Compose" " 5) 查看防火墙、时区、swap、SSH 端口、Node.js/npm 与 Docker/Compose"
-    t " 6) 切换为简体中文" " 6) Switch to English"
-    t " 9) Quit" " 9) 退出"
+    t " 4) Install Docker (latest stable)" " 4) 安装 Docker（最新稳定版）"
+    t " 5) Show IP, ufw, timezone, swap, SSH port, Node.js/Docker versions" " 5) 查看 IP、ufw、时区、swap、SSH 端口、Node.js/Docker 版本"
+    t " 6) ufw quick commands" " 6) ufw 快速命令"
+    t " 7) swap quick commands" " 7) swap 快速命令"
+    echo " 8) Switch script language: Chinese/English 切換脚本語言 中文/英文"
+    t " 9) Quit" " 9) 退出脚本"
     t "10) Delete this script" "10) 删除脚本"
-    ask a "Choose [1-6, 9, 10]:" "请选择 [1-6, 9, 10]："
+    ask a "Choose [1-10]:" "请选择 [1-10]："
     case "$a" in
       1) opt_update || failed ;;
       2) opt_base || failed ;;
       3) opt_node || failed ;;
       4) opt_docker || failed ;;
       5) opt_check ;;
-      6) if [ "$L" = zh ]; then L=en; else L=zh; fi ;;
+      6) opt_ufw || failed ;;
+      7) opt_swap ;;
+      8)
+        if [ "$L" = zh ]; then L=en; else L=zh; fi
+        { echo "$L" >"$LANG_FILE"; } 2>/dev/null   # remembered for the next run
+        ;;
       9) exit 0 ;;
       10) opt_remove ;;
       '') ;;
-      *) t "Unknown choice: $a" "无效选项：$a" ;;
+      *) unknown "$a" ;;
     esac
   done
 }
