@@ -28,11 +28,11 @@ The script opens straight on the main menu, in English. Option 8 switches to 简
 |---|---|
 | 1 | Update the system and install common tools |
 | 2 | Firewall, timezone, swap, whitelist, SSH port |
-| 3 | Install Node.js, latest LTS |
-| 4 | Install Docker Engine, latest stable |
-| 5 | Show IP, ufw, fail2ban, timezone, swap, SSH port, Node.js and Docker versions |
-| 6 | ufw quick commands |
-| 7 | swap quick commands |
+| 3 | Install Node.js (latest LTS) and Docker Engine (latest stable) |
+| 4 | Show IP, ufw, fail2ban, timezone, swap, SSH port, Node.js and Docker versions |
+| 5 | ufw quick commands |
+| 6 | swap quick commands |
+| 7 | fail2ban quick commands |
 | 8 | Switch between English and 简体中文 |
 | 9 | Quit |
 | 10 | Delete this script |
@@ -70,7 +70,7 @@ The list: UTC, Asia/Tokyo, Asia/Shanghai, Asia/Hong_Kong, Asia/Taipei, Asia/Sing
 - If swap is already active it is shown and nothing changes.
 - Otherwise asks for the size in GB (Enter = 4, 1 GB = 1024 MB, decimals allowed).
 - Creates `/swapfile` with permissions `600`, turns it on, and adds it to `/etc/fstab` so it comes back after a reboot.
-- Priority and `vm.swappiness` are left at the system defaults. Option 7 changes the size or the priority later.
+- Priority and `vm.swappiness` are left at the system defaults. Option 6 changes the size or the priority later.
 - Refuses when the size would leave less than 1 GB of disk free, or when `/swapfile` already exists.
 
 ### 2.4 Whitelist
@@ -110,15 +110,19 @@ Before asking, the script checks that SSH is really listening on its configured 
 
 It then lists the rules that this script did not create, because they stay in force, and the ports that are listening on public addresses right now, so you can see what is about to become unreachable. Finally it asks whether to enable ufw (Enter or `y` = yes). Enabling also makes it start at every boot.
 
-## 3. Node.js
+## 3. Node.js and Docker
 
-If Node.js is already installed, its versions are shown and the script asks whether to install again. Enter or `n` leaves it alone.
+Two steps. Each one is announced first and starts only after Enter or `y`; `n` skips it.
+
+### 3.1 Node.js
+
+If Node.js is already installed, its versions are shown and the script asks whether to uninstall it completely and install again. Enter or `n` leaves it alone. With `y`, the `nodejs` package is purged and `/usr/lib/node_modules`, which holds the global npm packages, is deleted before the fresh installation.
 
 Downloads NodeSource's `setup_lts.x` script completely, runs it to add the repository, and installs the `nodejs` package, which is the current LTS release and includes `npm`. At the end it prints `node -v` and `npm -v`.
 
-## 4. Docker
+### 3.2 Docker
 
-If Docker is already installed, its versions are shown and the script asks whether to install again. Enter or `n` leaves it alone. Otherwise it follows the [official steps for Ubuntu](https://docs.docker.com/engine/install/ubuntu/), which install the latest stable release (Docker Engine has no LTS line):
+If Docker is already installed, its versions are shown and the script asks whether to uninstall it completely and install again. Enter or `n` leaves it alone. With `y`, the Docker packages are purged first. Containers stop while this runs; the images, containers and volumes in `/var/lib/docker` are kept. Otherwise it follows the [official steps for Ubuntu](https://docs.docker.com/engine/install/ubuntu/), which install the latest stable release (Docker Engine has no LTS line):
 
 1. If conflicting packages are installed (`docker.io`, `docker-compose`, `podman-docker`, `containerd`, `runc`, ...), lists them and asks first (Enter or `y` removes them, `n` cancels the installation).
 2. Adds Docker's GPG key to `/etc/apt/keyrings/docker.asc` and the repository to `/etc/apt/sources.list.d/docker.sources`.
@@ -127,7 +131,7 @@ If Docker is already installed, its versions are shown and the script asks wheth
 
 Compose is installed as a plugin, so the command is `docker compose` with a space, not `docker-compose`.
 
-## 5. Show the current state
+## 4. Show the current state
 
 Changes nothing, with one exception: if `ufw` is not installed, it says so and asks whether to install it (`n` skips). Prints, in this order:
 
@@ -139,7 +143,7 @@ Changes nothing, with one exception: if `ufw` is not installed, it says so and a
 - SSH port
 - Node.js and npm versions, Docker and Docker Compose versions, or "not installed"
 
-## 6. ufw quick commands
+## 5. ufw quick commands
 
 A submenu. After each command you are back in this submenu. If `ufw` is not installed, the script says so and asks whether to install it.
 
@@ -159,7 +163,7 @@ Two things ufw itself decides:
 - A port range needs a protocol. With "all" and a range, the script adds one rule for tcp and one for udp.
 - ufw rules cannot name ICMP. Ping is already accepted from everyone by ufw's built-in rules in `/etc/ufw/before.rules`, so choosing `3` explains this and adds nothing.
 
-## 7. swap quick commands
+## 6. swap quick commands
 
 A submenu. After each command you are back in this submenu. These commands work on the active swap file, whatever its path: `/swapfile` made by option 2, or one your provider created, such as `/swapfile8`. A swap partition, zram, or more than one active swap is left alone, because those cannot simply be deleted and recreated.
 
@@ -168,6 +172,18 @@ A submenu. After each command you are back in this submenu. These commands work 
 3. **Set the swap priority.** A number from 0 to 32767, higher is used first; Enter goes back to the system default. The value is written to the swap file's line in `/etc/fstab`, keeping the other options on that line, and applied at once by switching the swap off and on.
 4. **Delete the swap.** If a swap is found, it is shown and the script asks to confirm (Enter or `y` deletes, `n` cancels). The swap is switched off, the file is removed, and its line is taken out of `/etc/fstab`. If there is none, the script says so.
 5. Back to the main menu.
+
+## 7. fail2ban quick commands
+
+A submenu. After each command you are back in this submenu. If `fail2ban` is not installed, the script says so and asks whether to install it.
+
+1. **Show status and banned addresses.** Running or not, whether it starts at boot, whether the SSH brute-force protection is on and with which values, how many addresses are banned right now, and which.
+2. **Show the log.** The last 30 lines of `/var/log/fail2ban.log`, where every ban and unban is recorded. If that file is not there, the last 30 lines of the service's journal.
+3. **Turn fail2ban on or off.** Detects the current state and asks to switch it; Enter or `y` confirms. Off stops the service and keeps it from starting at boot, so bans are no longer enforced. On starts it and enables it at boot. The status is shown afterwards.
+4. **Unban an address.** Type the address; the ban is lifted in every jail.
+5. Back to the main menu.
+
+The ban rule itself (5 failures within 1 hour, 24 hours) is set in step 5 of option 2.
 
 ## 8. Language
 
@@ -183,9 +199,9 @@ Asks first (Enter or `y` deletes, `n` cancels), removes the script file and the 
 - If your provider has its own firewall or security group, allow the new SSH port there as well, or the new port will not be reachable.
 - Firewall rules that existed before are not removed. An old `ufw allow 443` keeps the server open to everyone; option 2 lists such rules before enabling.
 - Ports published by Docker containers bypass ufw. Bind them to `127.0.0.1` or filter them in the `DOCKER-USER` chain.
-- Run option 2 again to pick up new Cloudflare ranges. Ranges Cloudflare has retired are not removed; delete them in option 6.
+- Run option 2 again to pick up new Cloudflare ranges. Ranges Cloudflare has retired are not removed; delete them in option 5.
 - Rules added by this script carry a comment starting with `toolww-`, so they are easy to tell apart: `toolww-cloudflare`, `toolww-whitelist`, `toolww-ssh`, and `toolww-quick` for rules from option 6.
-- Earlier versions could open `123/udp` (comment `toolww-ntp`). Time sync does not need it; delete that rule in option 6 if you have it.
+- Earlier versions could open `123/udp` (comment `toolww-ntp`). Time sync does not need it; delete that rule in option 5 if you have it.
 - `bash test.sh` runs the script against fake commands and changes nothing.
 
 ## License

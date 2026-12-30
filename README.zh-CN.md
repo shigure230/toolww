@@ -28,11 +28,11 @@ bash ~/toolww.sh
 |---|---|
 | 1 | 更新系统并安装常用工具 |
 | 2 | 防火墙、时区、swap、白名单、SSH 端口 |
-| 3 | 安装 Node.js 最新长期支持版 |
-| 4 | 安装 Docker Engine 最新稳定版 |
-| 5 | 查看 IP、ufw、fail2ban、时区、swap、SSH 端口、Node.js 与 Docker 版本 |
-| 6 | ufw 快速命令 |
-| 7 | swap 快速命令 |
+| 3 | 安装 Node.js（最新长期支持版）和 Docker Engine（最新稳定版） |
+| 4 | 查看 IP、ufw、fail2ban、时区、swap、SSH 端口、Node.js 与 Docker 版本 |
+| 5 | ufw 快速命令 |
+| 6 | swap 快速命令 |
+| 7 | fail2ban 快速命令 |
 | 8 | 在英文和简体中文之间切换 |
 | 9 | 退出脚本 |
 | 10 | 删除脚本 |
@@ -70,7 +70,7 @@ bash ~/toolww.sh
 - 已有活跃的 swap 时只显示，不做改动。
 - 否则询问大小，单位 GB（回车 = 4，1 GB = 1024 MB，可输入小数）。
 - 创建 `/swapfile`，权限 `600`，启用后写入 `/etc/fstab`，重启后自动挂载。
-- 优先级和 `vm.swappiness` 保持系统默认。之后可用选项 7 修改大小或优先级。
+- 优先级和 `vm.swappiness` 保持系统默认。之后可用选项 6 修改大小或优先级。
 - 如果创建后磁盘剩余不足 1 GB，或 `/swapfile` 已存在，则拒绝执行。
 
 ### 2.4 白名单
@@ -110,15 +110,19 @@ bash ~/toolww.sh
 
 接着列出不是本脚本创建的规则（它们仍然生效），以及当前在公网地址上监听的端口，让你看清哪些即将无法从外部访问。最后询问是否启用 ufw（回车或 `y` = 启用）。启用的同时设为开机自启。
 
-## 3. Node.js
+## 3. Node.js 和 Docker
 
-如果已经安装了 Node.js，会显示其版本并询问是否重新安装，回车或 `n` 表示不重装。
+共两步。每一步都会先说明，按回车或 `y` 才开始，按 `n` 跳过。
+
+### 3.1 Node.js
+
+如果已经安装了 Node.js，会显示其版本并询问是否彻底卸载后重新安装，回车或 `n` 表示不动它。选 `y` 则先彻底卸载（purge）`nodejs` 软件包，并删除存放全局 npm 包的 `/usr/lib/node_modules`，然后全新安装。
 
 先把 NodeSource 的 `setup_lts.x` 脚本完整下载下来，再运行它添加软件源，然后安装 `nodejs` 包，即当前的长期支持版，自带 `npm`。结束后显示 `node -v` 和 `npm -v`。
 
-## 4. Docker
+### 3.2 Docker
 
-如果已经安装了 Docker，会显示其版本并询问是否重新安装，回车或 `n` 表示不重装。否则按照 [Ubuntu 官方安装步骤](https://docs.docker.com/engine/install/ubuntu/)执行，装的是最新稳定版（Docker Engine 没有长期支持版这条线）：
+如果已经安装了 Docker，会显示其版本并询问是否彻底卸载后重新安装，回车或 `n` 表示不动它。选 `y` 则先彻底卸载（purge）Docker 的软件包；期间容器会停止，`/var/lib/docker` 中的镜像、容器和数据卷会保留。否则按照 [Ubuntu 官方安装步骤](https://docs.docker.com/engine/install/ubuntu/)执行，装的是最新稳定版（Docker Engine 没有长期支持版这条线）：
 
 1. 如果装有冲突的软件包（`docker.io`、`docker-compose`、`podman-docker`、`containerd`、`runc` 等），先列出来并询问（回车或 `y` 卸载，`n` 取消安装）。
 2. 把 Docker 的 GPG 密钥写入 `/etc/apt/keyrings/docker.asc`，软件源写入 `/etc/apt/sources.list.d/docker.sources`。
@@ -127,7 +131,7 @@ bash ~/toolww.sh
 
 Compose 以插件形式安装，命令是带空格的 `docker compose`，不是 `docker-compose`。
 
-## 5. 查看当前状态
+## 4. 查看当前状态
 
 不做任何改动，只有一个例外：未安装 `ufw` 时会提示并询问是否安装（`n` 跳过）。按以下顺序显示：
 
@@ -139,7 +143,7 @@ Compose 以插件形式安装，命令是带空格的 `docker compose`，不是 
 - SSH 端口
 - Node.js 与 npm 的版本、Docker 与 Docker Compose 的版本，或显示“未安装”
 
-## 6. ufw 快速命令
+## 5. ufw 快速命令
 
 这是一个子菜单，每条命令执行完都会回到这个子菜单。未安装 `ufw` 时会提示并询问是否安装。
 
@@ -159,7 +163,7 @@ Compose 以插件形式安装，命令是带空格的 `docker compose`，不是 
 - 端口范围必须指定协议。选择“全部”并输入范围时，脚本会分别添加一条 tcp 规则和一条 udp 规则。
 - ufw 的规则不支持指定 ICMP。ping 已由 ufw 的内置规则（`/etc/ufw/before.rules`）对所有来源放行，所以选择 `3` 时只会说明这一点，不添加规则。
 
-## 7. swap 快速命令
+## 6. swap 快速命令
 
 这是一个子菜单，每条命令执行完都会回到这个子菜单。这些命令作用于当前活跃的 swap 文件，不限路径：可以是选项 2 创建的 `/swapfile`，也可以是服务商预先建好的，例如 `/swapfile8`。swap 分区、zram，或同时有多个活跃 swap 的情况不做改动，因为它们不能简单地删除重建。
 
@@ -168,6 +172,18 @@ Compose 以插件形式安装，命令是带空格的 `docker compose`，不是 
 3. **设置 swap 优先级。** 0 到 32767 之间的数字，数值越大越优先使用；回车恢复系统默认。数值会写入 `/etc/fstab` 中该 swap 文件那一行（保留该行的其他选项），并通过关闭再启用 swap 立即生效。
 4. **删除 swap。** 检测到 swap 时会显示它并询问是否确认删除（回车或 `y` 删除，`n` 取消）：关闭 swap，删除文件，并去掉 `/etc/fstab` 中对应的那一行。没有 swap 时会直接提示。
 5. 回到主菜单。
+
+## 7. fail2ban 快速命令
+
+这是一个子菜单，每条命令执行完都会回到这个子菜单。未安装 `fail2ban` 时会提示并询问是否安装。
+
+1. **查看状态和封禁中的地址。** 是否在运行、是否开机自启、SSH 防爆破是否开启及其数值、当前被封禁的地址数量和列表。
+2. **查看日志。** `/var/log/fail2ban.log` 的最后 30 行，每次封禁和解封都记录在这里。没有这个文件时，改为显示服务日志（journal）的最后 30 行。
+3. **打开或关闭 fail2ban。** 自动检测当前状态并询问是否切换，回车或 `y` 确认。关闭会停止服务并取消开机自启，封禁不再生效；打开会启动服务并设为开机自启。执行完显示状态。
+4. **解封地址。** 输入地址，解除它在所有 jail 中的封禁。
+5. 回到主菜单。
+
+封禁规则本身（1 小时内失败 5 次，封禁 24 小时）在选项 2 的步骤 5 中设置。
 
 ## 8. 语言
 
@@ -183,9 +199,9 @@ Compose 以插件形式安装，命令是带空格的 `docker compose`，不是 
 - 如果服务商有自己的防火墙或安全组，新的 SSH 端口也要在那里放行，否则新端口连不上。
 - 之前已有的防火墙规则不会被删除。旧的 `ufw allow 443` 会让服务器继续对全网开放；选项 2 在启用前会列出这类规则。
 - Docker 容器发布的端口会绕过 ufw。请把端口绑定到 `127.0.0.1`，或在 `DOCKER-USER` 链中过滤。
-- 再次运行选项 2 可以更新 Cloudflare 网段。Cloudflare 已停用的网段不会自动删除，可在选项 6 中删除。
+- 再次运行选项 2 可以更新 Cloudflare 网段。Cloudflare 已停用的网段不会自动删除，可在选项 5 中删除。
 - 本脚本添加的规则都带有以 `toolww-` 开头的备注，便于区分：`toolww-cloudflare`、`toolww-whitelist`、`toolww-ssh`，以及选项 6 添加的 `toolww-quick`。
-- 早期版本可能开放过 `123/udp`（备注为 `toolww-ntp`）。时间同步并不需要它，如果有这条规则，可在选项 6 中删除。
+- 早期版本可能开放过 `123/udp`（备注为 `toolww-ntp`）。时间同步并不需要它，如果有这条规则，可在选项 5 中删除。
 - `bash test.sh` 会用模拟命令跑一遍脚本，不会改动任何东西。
 
 ## 开源协议

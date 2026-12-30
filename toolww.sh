@@ -87,7 +87,7 @@ fw_base() {
   ufw default allow outgoing >/dev/null
   local ranges r n=0
   if ranges=$(cf_ranges); then
-    # shortcut: ranges Cloudflare retires are not removed, delete them with option 6 if that ever happens
+    # shortcut: ranges Cloudflare retires are not removed, delete them with option 5 if that ever happens
     while read -r r; do
       ufw allow proto tcp from "$r" to any port 443 comment "$CF_TAG" >/dev/null && n=$((n + 1))
     done <<<"$ranges"
@@ -204,7 +204,7 @@ step_swap() {
   SWAP_FILE="$R/swapfile"
   t "No swap found, creating $SWAP_FILE." "未发现 swap，将创建 $SWAP_FILE。"
   swap_size_mb 0 || return 1
-  if [ -e "$SWAP_FILE" ]; then t "$SWAP_FILE already exists, not touching it. Option 7 can replace it." "$SWAP_FILE 已存在，不做改动。可用选项 7 替换。"; return 1; fi
+  if [ -e "$SWAP_FILE" ]; then t "$SWAP_FILE already exists, not touching it. Option 6 can replace it." "$SWAP_FILE 已存在，不做改动。可用选项 6 替换。"; return 1; fi
   if make_swap "$MB"; then
     t "Swap of $MB MB is active and will come back after reboot (default priority)." "已启用 $MB MB swap，重启后自动挂载（默认优先级）。"
   else
@@ -395,7 +395,7 @@ ssh_gate() {   # last gate: refuses, with the reason, when switching the firewal
     return 1
   fi
   if ! grep -qE "$(ssh_rule_pat "$p")|$WL_TAG" <<<"$(ufw show added 2>/dev/null)"; then
-    t "No firewall rule lets anyone reach SSH port $p. ufw was NOT enabled. Allow it first: option 2, or \"Allow a port\" in option 6." "没有任何规则放行 SSH 端口 $p，未启用 ufw。请先放行：选项 2，或选项 6 中的“放行端口”。"
+    t "No firewall rule lets anyone reach SSH port $p. ufw was NOT enabled. Allow it first: option 2, or \"Allow a port\" in option 5." "没有任何规则放行 SSH 端口 $p，未启用 ufw。请先放行：选项 2，或选项 5 中的“放行端口”。"
     return 1
   fi
 }
@@ -472,12 +472,16 @@ opt_base() {   # every step waits for its own go-ahead, and a step that fails do
   if step_go "Step 6/6: switch ufw on, now and at every boot." "步骤 6/6：开启 ufw，并设为开机自启。"; then step_enable || failed; fi
 }
 
-keep_installed() {   # $1 = node | docker; true when it is there already and should not be installed again
+keep_installed() {   # $1 = node | docker; true when it is there already and stays. False after y: the caller purges it, then installs
   command -v "$1" >/dev/null 2>&1 || return 1
   local a
   t "Already installed:" "已安装："
   "show_$1"
-  ask a "Install it again? [Enter/n = no, y = yes]:" "是否重新安装？[回车/n = 不重装，y = 重新安装]："
+  if [ "$1" = node ]; then
+    ask a "Uninstall it completely and install again? Global npm packages (npm -g) are deleted too. [Enter/n = no, y = yes]:" "是否彻底卸载后重新安装？全局 npm 包（npm -g）也会一并删除。[回车/n = 否，y = 是]："
+  else
+    ask a "Uninstall it completely and install again? Containers stop while this runs. Images, containers and volumes in /var/lib/docker are kept. [Enter/n = no, y = yes]:" "是否彻底卸载后重新安装？期间容器会停止。/var/lib/docker 中的镜像、容器和数据卷会保留。[回车/n = 否，y = 是]："
+  fi
   ! is_yes "$a"
 }
 
@@ -485,6 +489,9 @@ keep_installed() {   # $1 = node | docker; true when it is there already and sho
 opt_node() {
   local s rc
   if keep_installed node; then return 0; fi
+  if command -v node >/dev/null 2>&1; then   # still here: the user asked for a clean reinstall
+    apt_get purge -y nodejs && rm -rf "$R/usr/lib/node_modules" || return 1
+  fi
   s=$(mktemp) || return 1
   # downloaded whole before it runs, so a dropped connection cannot execute half a script
   curl -fsSL https://deb.nodesource.com/setup_lts.x -o "$s" && bash "$s" && apt_get install -y nodejs && show_node
@@ -495,6 +502,12 @@ opt_node() {
 opt_docker() {
   local old a
   if keep_installed docker; then return 0; fi
+  if command -v docker >/dev/null 2>&1; then   # still here: the user asked for a clean reinstall
+    # only what is installed, apt-get fails on a name it does not know. /var/lib/docker is not touched by a purge
+    old=$(dpkg --get-selections docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras 2>/dev/null | cut -f1 | xargs)
+    # shellcheck disable=SC2086
+    if [ -n "$old" ]; then apt_get purge -y $old || return 1; fi
+  fi
   old=$(dpkg --get-selections docker.io docker-compose docker-compose-v2 docker-doc docker-buildx podman-docker containerd runc 2>/dev/null | cut -f1 | xargs)
   if [ -n "$old" ]; then
     ask a "These conflicting packages must be removed first: $old. Remove them? [Enter/y = remove, n = cancel]:" "需要先卸载这些冲突的软件包：$old。是否卸载？[回车/y = 卸载，n = 取消]："
@@ -765,6 +778,72 @@ opt_swap() {
   done
 }
 
+# ---------- 3: Node.js and Docker ----------
+opt_install() {
+  if step_go "Step 1/2: install Node.js (latest LTS)." "步骤 1/2：安装 Node.js（最新长期支持版）。"; then opt_node || failed; fi
+  if step_go "Step 2/2: install Docker (latest stable)." "步骤 2/2：安装 Docker（最新稳定版）。"; then opt_docker || failed; fi
+}
+
+# ---------- 7: fail2ban quick commands ----------
+f2b_log() {   # bans and unbans go to fail2ban's own log file; the journal only has the service starting and stopping
+  if [ -r "$R/var/log/fail2ban.log" ]; then tail -n 30 "$R/var/log/fail2ban.log"; else journalctl -u fail2ban -n 30 --no-pager; fi
+}
+
+f2b_toggle() {
+  local a i
+  if [ "$(unit_state is-active fail2ban)" = active ]; then
+    ask a "fail2ban is ON. Turn it off, now and at boot? Bans stop being enforced and SSH is no longer protected against brute force. [Enter/y = turn off, n = keep on]:" "fail2ban 当前已开启，是否关闭并取消开机自启？关闭后封禁不再生效，SSH 也不再有防爆破保护。[回车/y = 关闭，n = 保持开启]："
+    if ! is_no "$a"; then systemctl disable --now fail2ban >/dev/null 2>&1 || return 1; fi
+  else
+    ask a "fail2ban is OFF. Turn it on, now and at every boot? [Enter/y = turn on, n = keep off]:" "fail2ban 当前已关闭，是否开启并设为开机自启？[回车/y = 开启，n = 保持关闭]："
+    if ! is_no "$a"; then
+      systemctl enable --now fail2ban >/dev/null 2>&1 || return 1
+      for i in 1 2 3 4 5 6 7 8 9 10; do   # the server needs a moment before the status below can be read
+        if fail2ban-client ping >/dev/null 2>&1; then break; fi
+        sleep 1
+      done
+    fi
+  fi
+  show_f2b
+}
+
+f2b_unban() {
+  local ip net
+  ask ip "Address to unban [Enter = cancel]:" "要解封的地址 [回车 = 取消]："
+  if [ -z "$ip" ]; then return 0; fi
+  if ! net=$(norm_ip "$ip"); then t "Not a valid address: $ip" "不是有效地址：$ip"; return 1; fi
+  t "Bans lifted for $net:" "为 $net 解除的封禁数："
+  fail2ban-client unban "$net"
+}
+
+opt_f2b() {
+  local a
+  if ! command -v fail2ban-client >/dev/null 2>&1; then
+    ask a "fail2ban is not installed. Install it now? [Enter/y = install, n = cancel]:" "未安装 fail2ban，是否现在安装？[回车/y = 安装，n = 取消]："
+    if is_no "$a"; then return 1; fi
+    apt_get install -y fail2ban || return 1
+  fi
+  while :; do
+    echo
+    echo "----------- toolww / fail2ban -----------"
+    t " 1) Show status and banned addresses" " 1) 查看状态和封禁中的地址"
+    t " 2) Show the log (last 30 lines)" " 2) 查看日志（最近 30 行）"
+    t " 3) Turn fail2ban on or off" " 3) 打开或关闭 fail2ban"
+    t " 4) Unban an address" " 4) 解封地址"
+    t " 5) Back to the main menu" " 5) 回到主菜单"
+    ask a "Choose [1-5]:" "请选择 [1-5]："
+    case "$a" in
+      1) show_f2b ;;
+      2) f2b_log ;;
+      3) f2b_toggle || failed ;;
+      4) f2b_unban || failed ;;
+      5) return 0 ;;
+      '') ;;
+      *) unknown "$a" ;;
+    esac
+  done
+}
+
 # ---------- 10: delete this script ----------
 opt_remove() {
   local a self
@@ -788,11 +867,11 @@ main() {
     echo "---------------- toolww ----------------"
     t " 1) Update the system, install git vim nano unzip curl fail2ban" " 1) 更新系统并安装 git vim nano unzip curl fail2ban"
     t " 2) ufw / swap / SSH port" " 2) ufw / swap / SSH Port"
-    t " 3) Install Node.js (latest LTS)" " 3) 安装 Node.js（最新长期支持版）"
-    t " 4) Install Docker (latest stable)" " 4) 安装 Docker（最新稳定版）"
-    t " 5) Show IP, ufw, fail2ban, timezone, swap, SSH port, Node.js/Docker versions" " 5) 查看 IP、ufw、fail2ban、时区、swap、SSH 端口、Node.js/Docker 版本"
-    t " 6) ufw quick commands" " 6) ufw 快速命令"
-    t " 7) swap quick commands" " 7) swap 快速命令"
+    t " 3) Install Node.js (latest LTS) / Docker (latest stable)" " 3) 安装 Node.js（最新长期支持版）/ Docker（最新稳定版）"
+    t " 4) Show IP, ufw, fail2ban, timezone, swap, SSH port, Node.js/Docker versions" " 4) 查看 IP、ufw、fail2ban、时区、swap、SSH 端口、Node.js/Docker 版本"
+    t " 5) ufw quick commands" " 5) ufw 快速命令"
+    t " 6) swap quick commands" " 6) swap 快速命令"
+    t " 7) fail2ban quick commands" " 7) fail2ban 快速命令"
     echo " 8) Switch script language: Chinese/English 切換脚本語言 中文/英文"
     t " 9) Quit" " 9) 退出脚本"
     t "10) Delete this script" "10) 删除脚本"
@@ -800,11 +879,11 @@ main() {
     case "$a" in
       1) opt_update || failed ;;
       2) opt_base || failed ;;
-      3) opt_node || failed ;;
-      4) opt_docker || failed ;;
-      5) opt_check ;;
-      6) opt_ufw || failed ;;
-      7) opt_swap ;;
+      3) opt_install ;;
+      4) opt_check ;;
+      5) opt_ufw || failed ;;
+      6) opt_swap ;;
+      7) opt_f2b || failed ;;
       8)
         if [ "$L" = zh ]; then L=en; else L=zh; fi
         { echo "$L" >"$LANG_FILE"; } 2>/dev/null   # remembered for the next run

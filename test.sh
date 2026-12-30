@@ -11,7 +11,7 @@ setup() {
   rm -rf "$T/root" "$T/swapstate"; mkdir -p "$T/root/etc/ssh/sshd_config.d" "$T/root/root"
   printf 'Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n' >"$T/root/etc/ssh/sshd_config"
   : >"$T/root/etc/fstab"; : >"$T/log"
-  export T TOOLWW_TEST=1 TOOLWW_ROOT="$T/root" LOG="$T/log" SSH_BROKEN="" UFW_ACTIVE="" F2B_BROKEN=""
+  export T TOOLWW_TEST=1 TOOLWW_ROOT="$T/root" LOG="$T/log" SSH_BROKEN="" UFW_ACTIVE="" F2B_BROKEN="" F2B_ACTIVE=""
 }
 
 ufw() {
@@ -46,7 +46,11 @@ curl() {
     *ips-v6*) printf '2001:db8:%s::/48\n' 1 2 3 4 5 6 7 ;;
   esac
 }
-systemctl() { echo "systemctl $*" >>"$LOG"; [ "$1" != is-enabled ] || echo enabled; [ "$1" != is-active ]; }
+systemctl() {   # nothing is active, except fail2ban when F2B_ACTIVE is set
+  echo "systemctl $*" >>"$LOG"
+  [ "$1" != is-enabled ] || echo enabled
+  if [ "$1" = is-active ]; then [ "$2" = fail2ban ] && [ -n "${F2B_ACTIVE:-}" ] && echo active; return 1; fi
+}
 timedatectl() { echo "timedatectl $*" >>"$LOG"; [ "$1" = show ] && echo UTC; return 0; }
 swapon() {   # $T/swapstate holds the name of the swap that is on
   echo "swapon $*" >>"$LOG"
@@ -80,7 +84,7 @@ deny() { if grep -qE -- "$1" "$2"; then echo "FAIL: unexpected /$1/ in ${2##*/}"
 
 # 1: Chinese (remembered from an earlier run), option 2 with every default, one whitelisted address, random SSH port, then status
 setup; echo zh >"$TOOLWW_ROOT/root/.toolww-lang"
-run 2 "" "" "" "" 0.01 "" 203.0.113.5 y "" "" "" "" "" "" "" 8 5 9
+run 2 "" "" "" "" 0.01 "" 203.0.113.5 y "" "" "" "" "" "" "" 8 4 9
 want '^ufw default deny incoming$' "$LOG"
 want '^ufw default allow outgoing$' "$LOG"
 [ "$(grep -c 'to any port 443 comment toolww-cloudflare' "$LOG")" = 22 ] || { echo "FAIL: expected 22 Cloudflare rules"; fails=$((fails + 1)); }
@@ -177,11 +181,16 @@ deny '^ufw allow [0-9]+/tcp' "$LOG"
 want 'whitelisted addresses only' "$T/out"
 want '^ufw --force enable$' "$LOG"
 
-# 7: Node.js and Docker already installed -> versions shown, Enter does not reinstall, y does
-setup
-run 3 "" 4 "" 3 y 9
+# 7: Node.js and Docker already installed -> versions shown, Enter keeps them, y purges Node.js and installs it again
+setup; mkdir -p "$TOOLWW_ROOT/usr/lib/node_modules/pm2"
+run 3 "" "" "" "" 9            # both steps started, Enter at both "uninstall and reinstall?" questions
 want 'Already installed' "$T/out"
+deny 'purge|install -y nodejs|docker-ce' "$LOG"
+[ -d "$TOOLWW_ROOT/usr/lib/node_modules/pm2" ] || { echo "FAIL: Enter must not delete the global npm packages"; fails=$((fails + 1)); }
+run 3 "" y n 9                 # Node.js: y, Docker step skipped
+[ "$(grep -n 'purge -y nodejs' "$LOG" | cut -d: -f1)" -lt "$(grep -n 'install -y nodejs' "$LOG" | cut -d: -f1)" ] || { echo "FAIL: nodejs must be purged before it is installed again"; fails=$((fails + 1)); }
 [ "$(grep -c 'install -y nodejs' "$LOG")" = 1 ] || { echo "FAIL: nodejs should be installed exactly once (only after y)"; fails=$((fails + 1)); }
+[ ! -e "$TOOLWW_ROOT/usr/lib/node_modules" ] || { echo "FAIL: the global npm packages should be gone after y"; fails=$((fails + 1)); }
 deny 'docker-ce' "$LOG"
 want '^npm 11\.0\.0$' "$T/out"
 
@@ -197,7 +206,7 @@ printf '%s\n' 8 10 n 10 "" | bash "$T/copy.sh" >"$T/out" 2>&1
 
 # 9: ufw quick commands
 setup; export UFW_ACTIVE=1
-run 6 1 \
+run 5 1 \
   2 1 y \
   2 2 "" \
   2 7 \
@@ -228,7 +237,7 @@ want '^ufw disable$' "$LOG"                   # it was on, Enter turns it off
 
 # 9b: turning ufw on is refused until SSH is allowed
 setup
-run 6 5 "" 4 22 1 "" 5 "" 5 n 6 9
+run 5 5 "" 4 22 1 "" 5 "" 5 n 6 9
 want 'ufw was NOT enabled' "$T/out"
 want '^ufw allow 22/tcp comment toolww-quick$' "$LOG"
 [ "$(grep -c '^ufw --force enable$' "$LOG")" = 1 ] || { echo "FAIL: ufw should be enabled exactly once (after the SSH rule)"; fails=$((fails + 1)); }
@@ -236,7 +245,7 @@ deny '^ufw disable$' "$LOG"
 
 # 10: swap quick commands: create, set a priority, back to default, then resize
 setup
-run 7 1 4 2 0.01 3 100 3 40000 3 "" 5 9
+run 6 1 4 2 0.01 3 100 3 40000 3 "" 5 9
 want '^Active: no$' "$T/out"
 want 'There is no swap right now' "$T/out"   # delete with nothing to delete
 want '^swapon -p 100 ' "$LOG"
@@ -246,7 +255,7 @@ want '^/swapfile none swap sw 0 0$' "$TOOLWW_ROOT/etc/fstab"
 [ "$(grep -c swapfile "$TOOLWW_ROOT/etc/fstab")" = 1 ] || { echo "FAIL: fstab should hold one swap line"; fails=$((fails + 1)); }
 [ "$(stat -c %s "$TOOLWW_ROOT/swapfile")" = $((10 * 1048576)) ] || { echo "FAIL: swap file should be 10 MB"; fails=$((fails + 1)); }
 : >"$LOG"
-run 7 3 7 2 0.02 5 9      # priority 7, then resize: the new file must come up with that priority
+run 6 3 7 2 0.02 5 9      # priority 7, then resize: the new file must come up with that priority
 want '^/swapfile none swap sw,pri=7 0 0$' "$TOOLWW_ROOT/etc/fstab"
 [ "$(stat -c %s "$TOOLWW_ROOT/swapfile")" = $((20 * 1048576)) ] || { echo "FAIL: swap file should be 20 MB after the resize"; fails=$((fails + 1)); }
 [ "$(grep -c '^swapon -p 7 ' "$LOG")" = 2 ] || { echo "FAIL: priority 7 should be used for both activations"; fails=$((fails + 1)); }
@@ -254,17 +263,17 @@ want '^/swapfile none swap sw,pri=7 0 0$' "$TOOLWW_ROOT/etc/fstab"
 # 10b: a swap file the provider made under another name is resized and re-prioritized in place
 setup; echo "/swapfile8 swap swap defaults 0 0" >"$TOOLWW_ROOT/etc/fstab"
 head -c 5242880 /dev/zero >"$TOOLWW_ROOT/swapfile8"; echo "$TOOLWW_ROOT/swapfile8" >"$T/swapstate"
-run 7 2 0.01 3 5 5 9
+run 6 2 0.01 3 5 5 9
 [ "$(stat -c %s "$TOOLWW_ROOT/swapfile8")" = $((10 * 1048576)) ] || { echo "FAIL: /swapfile8 should be 10 MB"; fails=$((fails + 1)); }
 [ ! -e "$TOOLWW_ROOT/swapfile" ] || { echo "FAIL: a second swap file was created"; fails=$((fails + 1)); }
 want '^/swapfile8 swap swap defaults,pri=5 0 0$' "$TOOLWW_ROOT/etc/fstab"   # the line's other fields are kept
 [ "$(grep -c swap "$TOOLWW_ROOT/etc/fstab")" = 1 ] || { echo "FAIL: fstab should still hold one swap line"; fails=$((fails + 1)); }
 want "^swapon -p 5 $TOOLWW_ROOT/swapfile8\$" "$LOG"
 echo "UUID=x / ext4 defaults 0 1" >>"$TOOLWW_ROOT/etc/fstab"; : >"$LOG"
-run 7 4 n 5 9             # delete, cancelled
+run 6 4 n 5 9             # delete, cancelled
 [ -e "$TOOLWW_ROOT/swapfile8" ] || { echo "FAIL: n must not delete the swap file"; fails=$((fails + 1)); }
 deny '^swapoff' "$LOG"
-run 7 4 "" 4 5 9          # delete, confirmed with Enter; asking again finds nothing
+run 6 4 "" 4 5 9          # delete, confirmed with Enter; asking again finds nothing
 [ ! -e "$TOOLWW_ROOT/swapfile8" ] || { echo "FAIL: the swap file should be gone"; fails=$((fails + 1)); }
 deny 'swap' "$TOOLWW_ROOT/etc/fstab"
 want '^UUID=x / ext4 defaults 0 1$' "$TOOLWW_ROOT/etc/fstab"   # the other lines are untouched
@@ -272,7 +281,7 @@ want 'There is no swap right now' "$T/out"
 
 # 10c: a swap partition is left alone
 setup; echo /dev/vda2 >"$T/swapstate"; export SWAP_TYPE=partition
-run 7 2 3 4 5 9
+run 6 2 3 4 5 9
 [ "$(grep -c 'left alone' "$T/out")" = 3 ] || { echo "FAIL: resize, priority and delete should all refuse a partition"; fails=$((fails + 1)); }
 deny '^swapoff' "$LOG"
 deny 'mkswap' "$LOG"
@@ -308,18 +317,32 @@ want 'did NOT finish' "$T/out"
 [ ! -e "$TOOLWW_ROOT/etc/fail2ban/jail.d/toolww.local" ] || { echo "FAIL: broken fail2ban settings were left behind"; fails=$((fails + 1)); }
 want 'install git vim nano unzip curl fail2ban$' "$LOG"
 want '^systemctl enable --now fail2ban$' "$LOG"
-run 5 9
+run 4 9
 want '^SSH brute-force protection: off$' "$T/out"   # the jail does not answer
+
+# 10g: fail2ban quick commands: status, log, on, unban; then off
+setup; mkdir -p "$TOOLWW_ROOT/var/log"; echo "2026-12-30 NOTICE [sshd] Ban 192.0.2.9" >"$TOOLWW_ROOT/var/log/fail2ban.log"
+run 7 1 2 3 "" 4 192.0.2.9 4 nonsense 5 9
+want '^  Banned IP list:.192\.0\.2\.9$' "$T/out"
+want 'NOTICE \[sshd\] Ban 192\.0\.2\.9' "$T/out"
+want '^systemctl enable --now fail2ban$' "$LOG"       # it was off, Enter turns it on
+deny 'disable --now' "$LOG"
+want '^fail2ban-client unban 192\.0\.2\.9$' "$LOG"
+want 'Not a valid address: nonsense' "$T/out"
+export F2B_ACTIVE=1; : >"$LOG"
+run 7 3 n 3 "" 5 9
+[ "$(grep -c '^systemctl disable --now fail2ban$' "$LOG")" = 1 ] || { echo "FAIL: fail2ban should be switched off once (n keeps it on)"; fails=$((fails + 1)); }
+export F2B_ACTIVE=
 
 # 11: ufw missing -> asked before installing; n leaves everything alone
 setup
 ( unset -f ufw; PATH=/nonexistent:$PATH; hash -r; command -v ufw >/dev/null 2>&1 ) && skip_ufw=1 || skip_ufw=
 if [ -z "$skip_ufw" ]; then
-  ( unset -f ufw; run 6 n 2 "" n n n "" n n "" n 5 n 9 )   # 6, then option 2 (steps 1, 4 and 6 each ask), then 5: always n
+  ( unset -f ufw; run 5 n 2 "" n n n "" n n "" n 4 n 9 )   # 5, then option 2 (steps 1, 4 and 6 each ask), then 4: always n
   deny 'install -y ufw' "$LOG"
   want '^ufw is not installed$' "$T/out"   # the status page asked too, and n was respected
   want 'did NOT finish' "$T/out"
-  ( unset -f ufw; run 6 "" 9 )
+  ( unset -f ufw; run 5 "" 9 )
   want 'apt-get .*install -y ufw' "$LOG"
 fi
 
