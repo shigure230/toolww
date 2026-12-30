@@ -30,7 +30,7 @@ bash ~/toolww.sh
 | 2 | 防火墙、时区、swap、白名单、SSH 端口 |
 | 3 | 安装 Node.js 最新长期支持版 |
 | 4 | 安装 Docker Engine 最新稳定版 |
-| 5 | 查看 IP、ufw、时区、swap、SSH 端口、Node.js 与 Docker 版本 |
+| 5 | 查看 IP、ufw、fail2ban、时区、swap、SSH 端口、Node.js 与 Docker 版本 |
 | 6 | ufw 快速命令 |
 | 7 | swap 快速命令 |
 | 8 | 在英文和简体中文之间切换 |
@@ -41,7 +41,7 @@ bash ~/toolww.sh
 
 1. `apt-get update`
 2. `apt-get upgrade`。你改过的配置文件会保留，升级过程不会停下来提问。
-3. 安装 `git vim nano unzip curl fail2ban`。
+3. 安装 `git vim nano unzip curl fail2ban`，并确保 fail2ban 正在运行且开机自启。
 
 在 Ubuntu 上，装好 `fail2ban` 后它自带的 SSH 防护就已生效：端口 22，10 分钟内失败 5 次，封禁 10 分钟。选项 2 的步骤 5 会替换这些数值，并跟随 SSH 端口。
 
@@ -133,6 +133,7 @@ Compose 以插件形式安装，命令是带空格的 `docker compose`，不是 
 
 - IP：服务器自身网卡上的 IPv4 和 IPv6 地址，先显示公网地址，再显示内网地址（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`100.64.0.0/10`、`169.254.0.0/16`、`fc00::/7`）。Docker 网桥的地址（例如 `172.17.0.1`）归在内网。不会访问任何外部服务，所以处在 NAT 后面的服务器不会显示公网地址。
 - 防火墙：是否活跃、默认策略、是否开机自启，以及带序号的规则列表
+- fail2ban：是否安装、是否在运行、是否开机自启，以及 SSH 防爆破是否开启。开启时还会显示选项 2 步骤 5 设置的数值（端口、失败次数、时间窗口、封禁时长、永不封禁的地址）、当前被封禁的地址数量和列表
 - 时区
 - Swap：是否活跃、大小、已用、优先级、是否写入 `/etc/fstab`，以及 `vm.swappiness`
 - SSH 端口

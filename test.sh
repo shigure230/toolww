@@ -46,7 +46,7 @@ curl() {
     *ips-v6*) printf '2001:db8:%s::/48\n' 1 2 3 4 5 6 7 ;;
   esac
 }
-systemctl() { echo "systemctl $*" >>"$LOG"; [ "$1" != is-active ]; }
+systemctl() { echo "systemctl $*" >>"$LOG"; [ "$1" != is-enabled ] || echo enabled; [ "$1" != is-active ]; }
 timedatectl() { echo "timedatectl $*" >>"$LOG"; [ "$1" = show ] && echo UTC; return 0; }
 swapon() {   # $T/swapstate holds the name of the swap that is on
   echo "swapon $*" >>"$LOG"
@@ -60,7 +60,11 @@ swapon() {   # $T/swapstate holds the name of the swap that is on
 swapoff() { echo "swapoff $*" >>"$LOG"; rm -f "$T/swapstate"; }
 ip() { case "$*" in *-4*) echo "2: eth0 inet 198.51.100.7/24 brd 198.51.100.255 scope global eth0"; echo "3: docker0 inet 172.17.0.1/16 scope global docker0"; echo "4: wg0 inet 100.100.1.2/32 scope global wg0" ;; *-6*) echo "2: eth0 inet6 2001:db8::7/64 scope global" ;; esac; }
 mkswap() { :; }
-fail2ban-client() { echo "fail2ban-client $*" >>"$LOG"; [ -z "${F2B_BROKEN:-}" ]; }
+fail2ban-client() {
+  echo "fail2ban-client $*" >>"$LOG"
+  [ -z "${F2B_BROKEN:-}" ] || return 1
+  printf '%s\n' "Status for the jail: sshd" "|- Filter" "|  |- Currently failed:	0" '`- Actions' "   |- Currently banned:	1" '   `- Banned IP list:	192.0.2.9'
+}
 apt-get() { echo "apt-get $*" >>"$LOG"; }
 sleep() { :; }
 node() { echo v24.0.0; }
@@ -104,6 +108,13 @@ want '^Public IPv4: 198\.51\.100\.7$' "$T/out"
 want '^Public IPv6: 2001:db8::7$' "$T/out"
 want '^Private IPv4: 100\.100\.1\.2 172\.17\.0\.1$' "$T/out"   # Docker bridge and carrier-NAT range
 want '^Private IPv6: -$' "$T/out"
+want '^== fail2ban ==$' "$T/out"
+want '^Running: no$' "$T/out"                 # the fake systemctl has no word for is-active
+want '^Starts at boot: enabled$' "$T/out"
+want '^SSH brute-force protection: on$' "$T/out"
+want '^  bantime = 24h$' "$T/out"
+want '^  Banned IP list:.192\.0\.2\.9$' "$T/out"
+deny 'Currently failed' "$T/out"
 want '^node v24\.0\.0$' "$T/out"
 want '^npm 11\.0\.0$' "$T/out"
 want '^Docker Compose version v5\.0\.0$' "$T/out"
@@ -296,6 +307,9 @@ want 'did not start' "$T/out"
 want 'did NOT finish' "$T/out"
 [ ! -e "$TOOLWW_ROOT/etc/fail2ban/jail.d/toolww.local" ] || { echo "FAIL: broken fail2ban settings were left behind"; fails=$((fails + 1)); }
 want 'install git vim nano unzip curl fail2ban$' "$LOG"
+want '^systemctl enable --now fail2ban$' "$LOG"
+run 5 9
+want '^SSH brute-force protection: off$' "$T/out"   # the jail does not answer
 
 # 11: ufw missing -> asked before installing; n leaves everything alone
 setup

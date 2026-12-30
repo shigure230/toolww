@@ -43,7 +43,8 @@ opt_update() {
   apt_get update &&
     # confold: an upgrade must not stop on a "keep your config file?" question
     apt_get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade &&
-    apt_get -y install git vim nano unzip curl fail2ban
+    apt_get -y install git vim nano unzip curl fail2ban &&
+    systemctl enable --now fail2ban >/dev/null 2>&1   # the package does this itself; this makes sure of it
 }
 
 # ---------- 2: ufw / swap / ssh ----------
@@ -399,9 +400,30 @@ ssh_gate() {   # last gate: refuses, with the reason, when switching the firewal
   fi
 }
 ufw_on()   { ufw --force enable >/dev/null && systemctl enable ufw >/dev/null 2>&1; }
+unit_state() {   # $1 = is-active or is-enabled, $2 = unit; systemctl's own word, or "no" when it has none
+  local s
+  s=$(systemctl "$1" "$2" 2>/dev/null)
+  echo "${s:-no}"
+}
 fw_state() {   # running or not, default policies, and whether it comes up at boot
   ufw status verbose | sed '/^$/q'
-  t "Starts at boot: $(systemctl is-enabled ufw 2>/dev/null || echo no)" "开机自启：$(systemctl is-enabled ufw 2>/dev/null || echo no)"
+  t "Starts at boot: $(unit_state is-enabled ufw)" "开机自启：$(unit_state is-enabled ufw)"
+}
+show_f2b() {
+  local st
+  if ! command -v fail2ban-client >/dev/null 2>&1; then t "fail2ban is not installed" "未安装 fail2ban"; return 0; fi
+  t "Running: $(unit_state is-active fail2ban)" "运行状态：$(unit_state is-active fail2ban)"
+  t "Starts at boot: $(unit_state is-enabled fail2ban)" "开机自启：$(unit_state is-enabled fail2ban)"
+  if ! st=$(fail2ban-client status sshd 2>/dev/null); then
+    t "SSH brute-force protection: off" "SSH 防爆破：未开启"; return 0
+  fi
+  t "SSH brute-force protection: on" "SSH 防爆破：已开启"
+  if [ -e "$F2B_CONF" ]; then
+    grep -E '^(port|maxretry|findtime|bantime|ignoreip) ' "$F2B_CONF" | sed 's/^/  /'
+  else
+    t "  with the package's default values (set your own in step 5 of option 2)" "  使用软件包的默认数值（可在选项 2 的步骤 5 中设置）"
+  fi
+  sed -nE 's/^[^A-Za-z]*((Currently banned|Banned IP list):.*)/  \1/p' <<<"$st"
 }
 fw_list() {   # state first, then every rule with its number (saved rules when ufw is off, they have no numbers)
   fw_state
@@ -519,6 +541,8 @@ opt_check() {
   show_ips
   t "== Firewall ==" "== 防火墙 =="
   if need_ufw; then fw_list; else t "ufw is not installed" "未安装 ufw"; fi
+  t "== fail2ban ==" "== fail2ban =="
+  show_f2b
   t "== Timezone ==" "== 时区 =="
   timedatectl show -p Timezone --value
   t "== Swap ==" "== Swap =="
@@ -766,7 +790,7 @@ main() {
     t " 2) ufw / swap / SSH port" " 2) ufw / swap / SSH Port"
     t " 3) Install Node.js (latest LTS)" " 3) 安装 Node.js（最新长期支持版）"
     t " 4) Install Docker (latest stable)" " 4) 安装 Docker（最新稳定版）"
-    t " 5) Show IP, ufw, timezone, swap, SSH port, Node.js/Docker versions" " 5) 查看 IP、ufw、时区、swap、SSH 端口、Node.js/Docker 版本"
+    t " 5) Show IP, ufw, fail2ban, timezone, swap, SSH port, Node.js/Docker versions" " 5) 查看 IP、ufw、fail2ban、时区、swap、SSH 端口、Node.js/Docker 版本"
     t " 6) ufw quick commands" " 6) ufw 快速命令"
     t " 7) swap quick commands" " 7) swap 快速命令"
     echo " 8) Switch script language: Chinese/English 切換脚本語言 中文/英文"

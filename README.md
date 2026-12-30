@@ -30,7 +30,7 @@ The script opens straight on the main menu, in English. Option 8 switches to 简
 | 2 | Firewall, timezone, swap, whitelist, SSH port |
 | 3 | Install Node.js, latest LTS |
 | 4 | Install Docker Engine, latest stable |
-| 5 | Show IP, ufw, timezone, swap, SSH port, Node.js and Docker versions |
+| 5 | Show IP, ufw, fail2ban, timezone, swap, SSH port, Node.js and Docker versions |
 | 6 | ufw quick commands |
 | 7 | swap quick commands |
 | 8 | Switch between English and 简体中文 |
@@ -41,7 +41,7 @@ The script opens straight on the main menu, in English. Option 8 switches to 简
 
 1. `apt-get update`
 2. `apt-get upgrade`. Config files you have changed are kept, so the upgrade never stops to ask.
-3. Installs `git vim nano unzip curl fail2ban`.
+3. Installs `git vim nano unzip curl fail2ban`, and makes sure fail2ban is running and starts at every boot.
 
 On Ubuntu, installing `fail2ban` already switches on its stock SSH protection: port 22, 5 failures within 10 minutes, 10 minute ban. Step 5 of option 2 replaces those values and follows the SSH port.
 
@@ -133,6 +133,7 @@ Changes nothing, with one exception: if `ufw` is not installed, it says so and a
 
 - IP: the IPv4 and IPv6 addresses on the server's own network interfaces, public ones first, then private ones (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`, `fc00::/7`). Docker's bridge address, such as `172.17.0.1`, is listed as private. No outside service is contacted, so a server behind NAT shows no public address.
 - Firewall: active or inactive, default policies, whether it starts at boot, and the rules with their numbers
+- fail2ban: installed or not, running or not, whether it starts at boot, and whether the SSH brute-force protection is on. When it is on: the values set in step 5 of option 2 (port, retries, time window, ban time, addresses never banned), how many addresses are banned right now, and which
 - Timezone
 - Swap: active or not, size, used, priority, whether it is in `/etc/fstab`, and `vm.swappiness`
 - SSH port
