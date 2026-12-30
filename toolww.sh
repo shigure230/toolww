@@ -6,6 +6,7 @@ umask 022
 
 R="${TOOLWW_ROOT:-}"   # test hook: prefix for the files this script writes
 SSH_CONF="$R/etc/ssh/sshd_config.d/00-toolww.conf"
+F2B_CONF="$R/etc/fail2ban/jail.d/toolww.local"   # read after the package's own jail.d/*.conf, so it wins
 SWAP_FILE="$R/swapfile"
 LANG_FILE="$R/root/.toolww-lang"   # remembers the language picked in the menu
 CF_TAG=toolww-cloudflare WL_TAG=toolww-whitelist SSH_TAG=toolww-ssh QUICK_TAG=toolww-quick
@@ -42,7 +43,7 @@ opt_update() {
   apt_get update &&
     # confold: an upgrade must not stop on a "keep your config file?" question
     apt_get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade &&
-    apt_get -y install git vim nano unzip curl
+    apt_get -y install git vim nano unzip curl fail2ban
 }
 
 # ---------- 2: ufw / swap / ssh ----------
@@ -129,11 +130,12 @@ fstab_swap() {   # adds the swap line once, and never glued onto an unterminated
   if [ -s "$tab" ] && [ -n "$(tail -c1 "$tab")" ]; then echo >>"$tab" || return 1; fi
   echo "$p none swap sw 0 0" >>"$tab"
 }
-fstab_pri() {   # $1 = priority, or "" for the system default; the other options on that line are kept
+fstab_pri() {   # $1 = priority, "" for the system default, or "drop" to remove the line; other options on it are kept
   local tab="$R/etc/fstab" tmp rc
   tmp=$(mktemp) || return 1
   awk -v p="$(swap_tab)" -v pri="$1" '
     $1 == p {
+      if (pri == "drop") next
       n = split($4, o, ","); s = ""
       for (i = 1; i <= n; i++) if (o[i] !~ /^pri=/) s = s (s == "" ? "" : ",") o[i]
       if (pri != "") s = s (s == "" ? "" : ",") "pri=" pri
@@ -256,7 +258,54 @@ drop_ssh_rules() {   # removes every "open to everyone" rule for SSH port $1
   return 0
 }
 
+f2b_ssh() {   # guards the port SSH is on right now: 5 failures within 1 hour ban the address for 24 hours
+  local p i ignore="127.0.0.1/8 ::1"
+  p=$(ssh_port)
+  command -v fail2ban-client >/dev/null 2>&1 || apt_get install -y fail2ban || return 1
+  # whitelisted addresses are never banned, so a few mistyped passwords cannot lock their owner out for a day
+  if command -v ufw >/dev/null 2>&1; then
+    ignore="$ignore $(ufw show added 2>/dev/null | grep "$WL_TAG" | awk '{print $4}' | xargs)"
+  fi
+  # only what differs from the package's [sshd] jail, which already reads the journal
+  mkdir -p "${F2B_CONF%/*}" && printf '%s\n' "# toolww: SSH brute-force protection, written by option 2" \
+    "[sshd]" "enabled = true" "port = $p" "maxretry = 5" "findtime = 1h" "bantime = 24h" "ignoreip = ${ignore% }" >"$F2B_CONF" || return 1
+  systemctl enable fail2ban >/dev/null 2>&1
+  if systemctl restart fail2ban; then
+    for i in 1 2 3 4 5 6 7 8 9 10; do   # the server needs a moment before it answers
+      if fail2ban-client status sshd >/dev/null 2>&1; then
+        t "fail2ban guards SSH port $p: 5 failures within 1 hour ban the address for 24 hours. Unban with: fail2ban-client set sshd unbanip ADDRESS" "fail2ban 已防护 SSH 端口 $p：1 小时内失败 5 次，封禁该地址 24 小时。解封命令：fail2ban-client set sshd unbanip 地址"
+        return 0
+      fi
+      sleep 1
+    done
+  fi
+  rm -f "$F2B_CONF"
+  systemctl restart fail2ban >/dev/null 2>&1
+  t "fail2ban did not start with these settings, so they were removed again. Check: journalctl -u fail2ban" "fail2ban 无法以这些设置启动，已将其移除。请检查：journalctl -u fail2ban"
+  return 1
+}
+
 step_ssh() {
+  local a rc=0 on=
+  if [ -e "$F2B_CONF" ]; then
+    on=1
+    ask a "fail2ban already guards SSH. Keep it? [Enter/y = keep, n = remove]:" "fail2ban 已在防护 SSH，是否保留？[回车/y = 保留，n = 移除]："
+  else
+    ask a "Protect SSH against brute force with fail2ban? 5 failures within 1 hour ban the address for 24 hours. [Enter/y = yes, n = no]:" "是否用 fail2ban 防护 SSH 防爆破？1 小时内失败 5 次，封禁该地址 24 小时。[回车/y = 是，n = 否]："
+  fi
+  ssh_move || rc=1
+  # after the move, so that fail2ban guards the port SSH really ended up on
+  if ! is_no "$a"; then
+    f2b_ssh || rc=1
+  elif [ -n "$on" ]; then
+    rm -f "$F2B_CONF"
+    systemctl restart fail2ban >/dev/null 2>&1
+    t "The fail2ban settings of this tool were removed. The package's own defaults remain." "已移除本工具的 fail2ban 设置，软件包自带的默认设置仍然保留。"
+  fi
+  return $rc
+}
+
+ssh_move() {
   local old new a from expose=y moved= fw=
   if fw_used; then fw=1; fi   # empty: this server does not use ufw, so only the port moves
   old=$(ssh_port)
@@ -653,6 +702,22 @@ swap_priority() {
   show_swap
 }
 
+swap_delete() {
+  local a
+  if ! swap_active; then t "There is no swap right now." "当前没有 swap。"; return 0; fi
+  if ! swap_target; then not_a_file; return 1; fi
+  swapon --show
+  ask a "Delete this swap? $SWAP_FILE and its line in /etc/fstab are removed. [Enter/y = delete, n = cancel]:" "确认删除这个 swap？将删除 $SWAP_FILE 以及 /etc/fstab 中对应的那一行。[回车/y = 删除，n = 取消]："
+  if is_no "$a"; then return 0; fi
+  # what is in swap has to fit back into RAM first
+  if ! swapoff "$SWAP_FILE"; then
+    t "Could not switch the swap off (not enough free memory?). Nothing was changed." "无法关闭 swap（可用内存不足？）。未做任何改动。"; return 1
+  fi
+  rm -f "$SWAP_FILE"
+  fstab_pri drop || return 1
+  t "Swap deleted." "swap 已删除。"
+}
+
 opt_swap() {
   local a
   while :; do
@@ -661,13 +726,15 @@ opt_swap() {
     t " 1) Show the swap status" " 1) 查看当前 swap 状态"
     t " 2) Change the swap size" " 2) 修改 swap 大小"
     t " 3) Set the swap priority" " 3) 设置 swap 优先级"
-    t " 4) Back to the main menu" " 4) 回到主菜单"
-    ask a "Choose [1-4]:" "请选择 [1-4]："
+    t " 4) Delete the swap" " 4) 删除 swap"
+    t " 5) Back to the main menu" " 5) 回到主菜单"
+    ask a "Choose [1-5]:" "请选择 [1-5]："
     case "$a" in
       1) show_swap ;;
       2) swap_resize || failed ;;
       3) swap_priority || failed ;;
-      4) return 0 ;;
+      4) swap_delete || failed ;;
+      5) return 0 ;;
       '') ;;
       *) unknown "$a" ;;
     esac
@@ -695,7 +762,7 @@ main() {
   while :; do
     echo
     echo "---------------- toolww ----------------"
-    t " 1) Update the system, install git vim nano unzip curl" " 1) 更新系统并安装 git vim nano unzip curl"
+    t " 1) Update the system, install git vim nano unzip curl fail2ban" " 1) 更新系统并安装 git vim nano unzip curl fail2ban"
     t " 2) ufw / swap / SSH port" " 2) ufw / swap / SSH Port"
     t " 3) Install Node.js (latest LTS)" " 3) 安装 Node.js（最新长期支持版）"
     t " 4) Install Docker (latest stable)" " 4) 安装 Docker（最新稳定版）"

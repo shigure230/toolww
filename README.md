@@ -41,7 +41,9 @@ The script opens straight on the main menu, in English. Option 8 switches to 简
 
 1. `apt-get update`
 2. `apt-get upgrade`. Config files you have changed are kept, so the upgrade never stops to ask.
-3. Installs `git vim nano unzip curl`.
+3. Installs `git vim nano unzip curl fail2ban`.
+
+On Ubuntu, installing `fail2ban` already switches on its stock SSH protection: port 22, 5 failures within 10 minutes, 10 minute ban. Step 5 of option 2 replaces those values and follows the SSH port.
 
 If another apt process holds the package lock, which is common in the first minutes after a new server boots, the script waits up to 10 minutes for it instead of failing.
 
@@ -76,6 +78,17 @@ The list: UTC, Asia/Tokyo, Asia/Shanghai, Asia/Hong_Kong, Asia/Taipei, Asia/Sing
 Asks for an IPv4 or IPv6 address (a CIDR range works too). After you type one, Enter or `y` adds a rule that lets that address reach every port (`n` discards it), and the question comes back for the next address. Enter or `n` ends the list. The address is shown the way the firewall will store it (`203.0.113.77/24` becomes `203.0.113.0/24`) before you confirm. A `/0` range, which would mean the whole internet, is refused.
 
 ### 2.5 SSH port
+
+The step opens with one question: protect SSH against brute force with fail2ban? Enter or `y` = yes, `n` = no. With yes, once the port questions below are done, the script:
+
+- installs `fail2ban` if it is missing,
+- writes `/etc/fail2ban/jail.d/toolww.local`: 5 failed logins within 1 hour ban the address for 24 hours, on the port SSH ended up on,
+- lists the whitelisted addresses from step 4 as never to be banned, so a few mistyped passwords cannot lock you out for a day,
+- restarts fail2ban and checks that the SSH jail is running. If it is not, the file is removed again.
+
+When this is already set up from an earlier run, the question is whether to keep it: Enter keeps it and updates the port, `n` removes the file. To lift a ban by hand: `fail2ban-client set sshd unbanip ADDRESS`. To see who is banned: `fail2ban-client status sshd`.
+
+Then the port:
 
 1. Asks for the new port.
    - Enter: picks a random free port between 49152 and 65530 and tells you which.
@@ -152,7 +165,8 @@ A submenu. After each command you are back in this submenu. These commands work 
 1. **Show the swap status.** Active or not, size, used, priority, the `/etc/fstab` entry and `vm.swappiness`.
 2. **Change the swap size.** Asks for the new size in GB (Enter = 4), switches the current swap off, replaces the file at the same path and switches it on again with the same priority. Creates `/swapfile` if there is no swap. Switching off needs enough free memory to take back what is in swap; if that fails, nothing is changed.
 3. **Set the swap priority.** A number from 0 to 32767, higher is used first; Enter goes back to the system default. The value is written to the swap file's line in `/etc/fstab`, keeping the other options on that line, and applied at once by switching the swap off and on.
-4. Back to the main menu.
+4. **Delete the swap.** If a swap is found, it is shown and the script asks to confirm (Enter or `y` deletes, `n` cancels). The swap is switched off, the file is removed, and its line is taken out of `/etc/fstab`. If there is none, the script says so.
+5. Back to the main menu.
 
 ## 8. Language
 

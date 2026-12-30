@@ -11,7 +11,7 @@ setup() {
   rm -rf "$T/root" "$T/swapstate"; mkdir -p "$T/root/etc/ssh/sshd_config.d" "$T/root/root"
   printf 'Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n' >"$T/root/etc/ssh/sshd_config"
   : >"$T/root/etc/fstab"; : >"$T/log"
-  export T TOOLWW_TEST=1 TOOLWW_ROOT="$T/root" LOG="$T/log" SSH_BROKEN="" UFW_ACTIVE=""
+  export T TOOLWW_TEST=1 TOOLWW_ROOT="$T/root" LOG="$T/log" SSH_BROKEN="" UFW_ACTIVE="" F2B_BROKEN=""
 }
 
 ufw() {
@@ -60,13 +60,14 @@ swapon() {   # $T/swapstate holds the name of the swap that is on
 swapoff() { echo "swapoff $*" >>"$LOG"; rm -f "$T/swapstate"; }
 ip() { case "$*" in *-4*) echo "2: eth0 inet 198.51.100.7/24 brd 198.51.100.255 scope global eth0"; echo "3: docker0 inet 172.17.0.1/16 scope global docker0"; echo "4: wg0 inet 100.100.1.2/32 scope global wg0" ;; *-6*) echo "2: eth0 inet6 2001:db8::7/64 scope global" ;; esac; }
 mkswap() { :; }
+fail2ban-client() { echo "fail2ban-client $*" >>"$LOG"; [ -z "${F2B_BROKEN:-}" ]; }
 apt-get() { echo "apt-get $*" >>"$LOG"; }
 sleep() { :; }
 node() { echo v24.0.0; }
 npm() { echo 11.0.0; }
 docker() { case "$1" in --version) echo "Docker version 29.0.0" ;; compose) echo "Docker Compose version v5.0.0" ;; esac; }
 python3 -c '' 2>/dev/null || python3() { python "$@"; }   # Windows Git Bash has no python3
-export -f ufw sshd ss curl systemctl timedatectl swapon swapoff ip mkswap apt-get sleep node npm docker
+export -f ufw sshd ss curl systemctl timedatectl swapon swapoff ip mkswap fail2ban-client apt-get sleep node npm docker
 declare -F python3 >/dev/null && export -f python3
 
 run()  { printf '%s\n' "$@" | bash ./toolww.sh >"$T/out" 2>&1; }
@@ -75,7 +76,7 @@ deny() { if grep -qE -- "$1" "$2"; then echo "FAIL: unexpected /$1/ in ${2##*/}"
 
 # 1: Chinese (remembered from an earlier run), option 2 with every default, one whitelisted address, random SSH port, then status
 setup; echo zh >"$TOOLWW_ROOT/root/.toolww-lang"
-run 2 "" "" "" "" 0.01 "" 203.0.113.5 y "" "" "" "" "" "" 8 5 9
+run 2 "" "" "" "" 0.01 "" 203.0.113.5 y "" "" "" "" "" "" "" 8 5 9
 want '^ufw default deny incoming$' "$LOG"
 want '^ufw default allow outgoing$' "$LOG"
 [ "$(grep -c 'to any port 443 comment toolww-cloudflare' "$LOG")" = 22 ] || { echo "FAIL: expected 22 Cloudflare rules"; fails=$((fails + 1)); }
@@ -87,6 +88,11 @@ want '^ufw allow from 203\.0\.113\.5 comment toolww-whitelist$' "$LOG"
 port=$(awk '{print $2}' "$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf")
 [ "$port" -ge 49152 ] && [ "$port" -le 65530 ] || { echo "FAIL: random port out of range: $port"; fails=$((fails + 1)); }
 want "^ufw allow $port/tcp comment toolww-ssh$" "$LOG"
+J="$TOOLWW_ROOT/etc/fail2ban/jail.d/toolww.local"
+want "^port = $port\$" "$J"                 # fail2ban guards the port SSH moved to
+want '^maxretry = 5$' "$J"; want '^findtime = 1h$' "$J"; want '^bantime = 24h$' "$J"
+want '^ignoreip = 127\.0\.0\.1/8 ::1 203\.0\.113\.5$' "$J"   # the whitelisted address is never banned
+want '^systemctl restart fail2ban$' "$LOG"
 want '^#toolww# Port 22$' "$TOOLWW_ROOT/etc/ssh/sshd_config"
 want '^ufw delete allow 22/tcp$' "$LOG"
 want '^ufw --force enable$' "$LOG"
@@ -106,7 +112,8 @@ want '^Docker Compose version v5\.0\.0$' "$T/out"
 
 # 2: English, refuse to close SSH when nothing is whitelisted, bad inputs are asked again, ufw left off
 setup
-run 2 "" "" 2 n "" "999.1.1.1" "203.0.113.5/0" "" "" abc 70000 2222 n "" n 9
+run 2 "" "" 2 n "" "999.1.1.1" "203.0.113.5/0" "" "" n abc 70000 2222 n "" n 9
+[ ! -e "$TOOLWW_ROOT/etc/fail2ban/jail.d/toolww.local" ] || { echo "FAIL: fail2ban was set up after n"; fails=$((fails + 1)); }
 want '^timedatectl set-timezone -- Asia/Tokyo$' "$LOG"   # picked by number
 want '^ufw allow 2222/tcp comment toolww-ssh$' "$LOG"
 deny 'ufw delete allow 2222' "$LOG"
@@ -119,7 +126,8 @@ want 'would lock you out' "$T/out"
 
 # 3: sshd never comes up on the new port -> config restored, old port stays open
 setup; export SSH_BROKEN=1
-run 2 "" "" 99 n n "" 2222 "" "" n 9
+run 2 "" "" 99 n n "" "" 2222 "" "" n 9
+want '^port = 22$' "$TOOLWW_ROOT/etc/fail2ban/jail.d/toolww.local"   # the move failed, so the old port is the one to guard
 want 'Not in the list: 99' "$T/out"
 deny 'set-timezone' "$LOG"
 want '^Port 22$' "$TOOLWW_ROOT/etc/ssh/sshd_config"
@@ -131,7 +139,7 @@ want 'Everything was put back' "$T/out"
 
 # 4: a range is stored the way ufw reads it; fstab without a final newline is not corrupted; whitelist-only SSH
 setup; printf 'UUID=x / ext4 defaults 0 1' >"$TOOLWW_ROOT/etc/fstab"
-run 2 "" "" Europe/Rome "" 0.01 "" 203.0.113.77/24 "" "" "" 22 n y "" "" 9
+run 2 "" "" Europe/Rome "" 0.01 "" 203.0.113.77/24 "" "" "" "" 22 n y "" "" 9
 want '^timedatectl set-timezone -- Europe/Rome$' "$LOG"   # a name still works
 want '^ufw allow from 203\.0\.113\.0/24 comment toolww-whitelist$' "$LOG"
 want '^UUID=x / ext4 defaults 0 1$' "$TOOLWW_ROOT/etc/fstab"
@@ -143,7 +151,7 @@ want '^ufw --force enable$' "$LOG"
 
 # 5: the config says 2222 but nothing listens there -> the firewall must stay off
 setup; export SSH_BROKEN=1; echo "Port 2222" >"$TOOLWW_ROOT/etc/ssh/sshd_config"
-run 2 "" "" "" n n "" 2222 "" "" 9
+run 2 "" "" "" n n "" n 2222 "" "" 9
 want 'ufw was NOT enabled' "$T/out"
 deny 'force enable' "$LOG"
 
@@ -151,9 +159,9 @@ deny 'force enable' "$LOG"
 setup; export UFW_ACTIVE=1
 echo "Port 50000" >"$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf"; echo "#toolww# Port 22" >"$TOOLWW_ROOT/etc/ssh/sshd_config"
 echo "ufw allow from 203.0.113.5 comment toolww-whitelist" >"$LOG"
-run 2 "" "" "" n "" "" "" "" "" "" "" 9
+run 2 "" "" "" n "" "" "" "" "" "" "" "" 9
 want '^Port 50000$' "$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf"
-deny 'systemctl restart' "$LOG"
+deny 'systemctl restart ssh' "$LOG"   # sshd is left alone; fail2ban is restarted, and that is fine
 deny '^ufw allow [0-9]+/tcp' "$LOG"
 want 'whitelisted addresses only' "$T/out"
 want '^ufw --force enable$' "$LOG"
@@ -217,8 +225,9 @@ deny '^ufw disable$' "$LOG"
 
 # 10: swap quick commands: create, set a priority, back to default, then resize
 setup
-run 7 1 2 0.01 3 100 3 40000 3 "" 4 9
+run 7 1 4 2 0.01 3 100 3 40000 3 "" 5 9
 want '^Active: no$' "$T/out"
+want 'There is no swap right now' "$T/out"   # delete with nothing to delete
 want '^swapon -p 100 ' "$LOG"
 want 'Not a priority' "$T/out"
 [ "$(grep -c '^swapoff ' "$LOG")" = 2 ] || { echo "FAIL: expected swapoff twice (one per priority change)"; fails=$((fails + 1)); }
@@ -226,7 +235,7 @@ want '^/swapfile none swap sw 0 0$' "$TOOLWW_ROOT/etc/fstab"
 [ "$(grep -c swapfile "$TOOLWW_ROOT/etc/fstab")" = 1 ] || { echo "FAIL: fstab should hold one swap line"; fails=$((fails + 1)); }
 [ "$(stat -c %s "$TOOLWW_ROOT/swapfile")" = $((10 * 1048576)) ] || { echo "FAIL: swap file should be 10 MB"; fails=$((fails + 1)); }
 : >"$LOG"
-run 7 3 7 2 0.02 4 9      # priority 7, then resize: the new file must come up with that priority
+run 7 3 7 2 0.02 5 9      # priority 7, then resize: the new file must come up with that priority
 want '^/swapfile none swap sw,pri=7 0 0$' "$TOOLWW_ROOT/etc/fstab"
 [ "$(stat -c %s "$TOOLWW_ROOT/swapfile")" = $((20 * 1048576)) ] || { echo "FAIL: swap file should be 20 MB after the resize"; fails=$((fails + 1)); }
 [ "$(grep -c '^swapon -p 7 ' "$LOG")" = 2 ] || { echo "FAIL: priority 7 should be used for both activations"; fails=$((fails + 1)); }
@@ -234,24 +243,33 @@ want '^/swapfile none swap sw,pri=7 0 0$' "$TOOLWW_ROOT/etc/fstab"
 # 10b: a swap file the provider made under another name is resized and re-prioritized in place
 setup; echo "/swapfile8 swap swap defaults 0 0" >"$TOOLWW_ROOT/etc/fstab"
 head -c 5242880 /dev/zero >"$TOOLWW_ROOT/swapfile8"; echo "$TOOLWW_ROOT/swapfile8" >"$T/swapstate"
-run 7 2 0.01 3 5 4 9
+run 7 2 0.01 3 5 5 9
 [ "$(stat -c %s "$TOOLWW_ROOT/swapfile8")" = $((10 * 1048576)) ] || { echo "FAIL: /swapfile8 should be 10 MB"; fails=$((fails + 1)); }
 [ ! -e "$TOOLWW_ROOT/swapfile" ] || { echo "FAIL: a second swap file was created"; fails=$((fails + 1)); }
 want '^/swapfile8 swap swap defaults,pri=5 0 0$' "$TOOLWW_ROOT/etc/fstab"   # the line's other fields are kept
 [ "$(grep -c swap "$TOOLWW_ROOT/etc/fstab")" = 1 ] || { echo "FAIL: fstab should still hold one swap line"; fails=$((fails + 1)); }
 want "^swapon -p 5 $TOOLWW_ROOT/swapfile8\$" "$LOG"
+echo "UUID=x / ext4 defaults 0 1" >>"$TOOLWW_ROOT/etc/fstab"; : >"$LOG"
+run 7 4 n 5 9             # delete, cancelled
+[ -e "$TOOLWW_ROOT/swapfile8" ] || { echo "FAIL: n must not delete the swap file"; fails=$((fails + 1)); }
+deny '^swapoff' "$LOG"
+run 7 4 "" 4 5 9          # delete, confirmed with Enter; asking again finds nothing
+[ ! -e "$TOOLWW_ROOT/swapfile8" ] || { echo "FAIL: the swap file should be gone"; fails=$((fails + 1)); }
+deny 'swap' "$TOOLWW_ROOT/etc/fstab"
+want '^UUID=x / ext4 defaults 0 1$' "$TOOLWW_ROOT/etc/fstab"   # the other lines are untouched
+want 'There is no swap right now' "$T/out"
 
 # 10c: a swap partition is left alone
 setup; echo /dev/vda2 >"$T/swapstate"; export SWAP_TYPE=partition
-run 7 2 3 4 9
-[ "$(grep -c 'left alone' "$T/out")" = 2 ] || { echo "FAIL: resize and priority should both refuse a partition"; fails=$((fails + 1)); }
+run 7 2 3 4 5 9
+[ "$(grep -c 'left alone' "$T/out")" = 3 ] || { echo "FAIL: resize, priority and delete should all refuse a partition"; fails=$((fails + 1)); }
 deny '^swapoff' "$LOG"
 deny 'mkswap' "$LOG"
 export SWAP_TYPE=
 
 # 10d: a server that relies on its provider's firewall: every ufw step skipped, only the SSH port moves
 setup
-run 2 n n n n "" 2222 n 9
+run 2 n n n n "" n 2222 n 9
 want '^Port 2222$' "$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf"
 deny '^ufw (allow|default|delete|--force)' "$LOG"   # the firewall was never touched
 deny 'set-timezone' "$LOG"
@@ -266,6 +284,18 @@ want '^ufw allow 22/tcp comment toolww-ssh$' "$LOG"
 want '^ufw --force enable$' "$LOG"
 [ "$(grep -n '^ufw allow 22/tcp' "$LOG" | cut -d: -f1)" -lt "$(grep -n '^ufw --force enable' "$LOG" | cut -d: -f1)" ] || { echo "FAIL: the SSH rule must come before enabling"; fails=$((fails + 1)); }
 deny 'set-timezone' "$LOG"
+
+# 10f: fail2ban: an earlier setup is removed on n; settings that do not start are taken out again; option 1 installs it
+setup; mkdir -p "$TOOLWW_ROOT/etc/fail2ban/jail.d"; echo x >"$TOOLWW_ROOT/etc/fail2ban/jail.d/toolww.local"
+run 2 n n n n "" n 22 n 9
+want 'settings of this tool were removed' "$T/out"
+[ ! -e "$TOOLWW_ROOT/etc/fail2ban/jail.d/toolww.local" ] || { echo "FAIL: the fail2ban settings should be gone after n"; fails=$((fails + 1)); }
+setup; export F2B_BROKEN=1
+run 2 n n n n "" "" 22 n 1 9
+want 'did not start' "$T/out"
+want 'did NOT finish' "$T/out"
+[ ! -e "$TOOLWW_ROOT/etc/fail2ban/jail.d/toolww.local" ] || { echo "FAIL: broken fail2ban settings were left behind"; fails=$((fails + 1)); }
+want 'install git vim nano unzip curl fail2ban$' "$LOG"
 
 # 11: ufw missing -> asked before installing; n leaves everything alone
 setup
