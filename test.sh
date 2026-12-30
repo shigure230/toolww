@@ -11,14 +11,14 @@ setup() {
   rm -rf "$T/root"; mkdir -p "$T/root/etc/ssh/sshd_config.d"
   printf 'Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n' >"$T/root/etc/ssh/sshd_config"
   : >"$T/root/etc/fstab"; : >"$T/log"
-  export TOOLWW_TEST=1 TOOLWW_ROOT="$T/root" LOG="$T/log" SSH_BROKEN=""
+  export TOOLWW_TEST=1 TOOLWW_ROOT="$T/root" LOG="$T/log" SSH_BROKEN="" UFW_ACTIVE=""
 }
 
 ufw() {
   echo "ufw $*" >>"$LOG"
   case "$*" in
     "show added") grep -E '^ufw allow' "$LOG" ;;
-    status*) echo "Status: inactive" ;;
+    status*) if [ -n "${UFW_ACTIVE:-}" ]; then echo "Status: active"; else echo "Status: inactive"; fi ;;
   esac
   return 0
 }
@@ -50,8 +50,11 @@ swapon() { echo "swapon $*" >>"$LOG"; }
 mkswap() { :; }
 apt-get() { echo "apt-get $*" >>"$LOG"; }
 sleep() { :; }
+node() { echo v24.0.0; }
+npm() { echo 11.0.0; }
+docker() { case "$1" in --version) echo "Docker version 29.0.0" ;; compose) echo "Docker Compose version v5.0.0" ;; esac; }
 python3 -c '' 2>/dev/null || python3() { python "$@"; }   # Windows Git Bash has no python3
-export -f ufw sshd ss curl systemctl timedatectl swapon mkswap apt-get sleep
+export -f ufw sshd ss curl systemctl timedatectl swapon mkswap apt-get sleep node npm docker
 declare -F python3 >/dev/null && export -f python3
 
 run()  { printf '%s\n' "$@" | bash ./toolww.sh >"$T/out" 2>&1; }
@@ -77,6 +80,9 @@ want '^ufw --force enable$' "$LOG"
 want '^systemctl enable ufw$' "$LOG"
 want '随机端口' "$T/out"
 want '^== Firewall ==$' "$T/out"   # option 6 switched back to English before the status page
+want '^node v24\.0\.0$' "$T/out"
+want '^npm 11\.0\.0$' "$T/out"
+want '^Docker Compose version v5\.0\.0$' "$T/out"
 # the SSH rule must be in place before sshd restarts, and before the firewall goes up
 [ "$(grep -n "allow $port/tcp" "$LOG" | cut -d: -f1)" -lt "$(grep -n 'systemctl restart' "$LOG" | head -1 | cut -d: -f1)" ] || { echo "FAIL: SSH rule added after restart"; fails=$((fails + 1)); }
 
@@ -106,7 +112,7 @@ want 'Everything was put back' "$T/out"
 
 # 4: a range is stored the way ufw reads it; fstab without a final newline is not corrupted; whitelist-only SSH
 setup; printf 'UUID=x / ext4 defaults 0 1' >"$TOOLWW_ROOT/etc/fstab"
-run "" 2 "" "" "" 0.01 203.0.113.77/24 y "" 22 n y "" 9
+run "" 2 "" "" "" 0.01 203.0.113.77/24 "" "" 22 n y "" 9
 want '^ufw allow from 203\.0\.113\.0/24 comment toolww-whitelist$' "$LOG"
 want '^UUID=x / ext4 defaults 0 1$' "$TOOLWW_ROOT/etc/fstab"
 want '^/swapfile none swap sw 0 0$' "$TOOLWW_ROOT/etc/fstab"
@@ -120,5 +126,32 @@ setup; export SSH_BROKEN=1; echo "Port 2222" >"$TOOLWW_ROOT/etc/ssh/sshd_config"
 run "" 2 "" "" n "" 2222 "" "" 9
 want 'ufw was NOT enabled' "$T/out"
 deny 'force enable' "$LOG"
+
+# 6: second run with Enter all the way: the port this tool chose and whitelist-only SSH must both survive
+setup; export UFW_ACTIVE=1
+echo "Port 50000" >"$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf"; echo "#toolww# Port 22" >"$TOOLWW_ROOT/etc/ssh/sshd_config"
+echo "ufw allow from 203.0.113.5 comment toolww-whitelist" >"$LOG"
+run "" 2 "" "" n "" "" "" "" 9
+want '^Port 50000$' "$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf"
+deny 'systemctl restart' "$LOG"
+deny '^ufw allow [0-9]+/tcp' "$LOG"
+want 'whitelisted addresses only' "$T/out"
+want '^ufw --force enable$' "$LOG"
+
+# 7: Node.js and Docker already installed -> versions shown, Enter does not reinstall, y does
+setup
+run "" 3 "" 4 "" 3 y 9
+want 'Already installed' "$T/out"
+[ "$(grep -c 'install -y nodejs' "$LOG")" = 1 ] || { echo "FAIL: nodejs should be installed exactly once (only after y)"; fails=$((fails + 1)); }
+deny 'docker-ce' "$LOG"
+want '^npm 11\.0\.0$' "$T/out"
+
+# 8: option 10 deletes the script file it was started from, and only after the question
+cp toolww.sh "$T/copy.sh"
+printf '%s\n' "" 10 n 10 "" | bash "$T/copy.sh" >"$T/out" 2>&1
+[ ! -e "$T/copy.sh" ] || { echo "FAIL: option 10 did not delete the script"; fails=$((fails + 1)); }
+[ -e toolww.sh ] || { echo "FAIL: the real script is gone"; fails=$((fails + 1)); }
+# prompts are not printed without a terminal, so count the menu: shown twice means the first answer (n) cancelled
+[ "$(grep -c '^10) Delete this script$' "$T/out")" = 2 ] || { echo "FAIL: n should cancel the first delete"; fails=$((fails + 1)); }
 
 if [ "$fails" = 0 ]; then echo "all checks passed"; else echo "$fails check(s) failed"; cat "$T/out"; exit 1; fi

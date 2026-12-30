@@ -18,7 +18,7 @@ Next time:
 bash ~/toolww.sh
 ```
 
-The script first asks for a language (Enter = English, `2` = 简体中文), then shows the menu. Nothing changes until you pick an option, and every question shows its default in brackets.
+The script first asks for a language (Enter = English, `2` = 简体中文), then shows the menu. Nothing changes until you pick an option. Every question shows its default in brackets, and pressing Enter takes that default.
 
 ## Menu
 
@@ -31,6 +31,7 @@ The script first asks for a language (Enter = English, `2` = 简体中文), then
 | 5 | Show the current state |
 | 6 | Switch between English and 简体中文 |
 | 9 | Quit |
+| 10 | Delete this script |
 
 ## 1. Update the system
 
@@ -65,7 +66,7 @@ Asks for a timezone such as `Europe/Berlin`. Enter sets `Asia/Tokyo`. An unknown
 
 ### 2.4 Whitelist
 
-Asks for an IPv4 or IPv6 address (a CIDR range works too). After you type one, `y` adds a rule that lets that address reach every port, and the question comes back for the next address. Enter or `n` ends the list. The address is shown the way the firewall will store it (`203.0.113.77/24` becomes `203.0.113.0/24`) before you confirm. A `/0` range, which would mean the whole internet, is refused.
+Asks for an IPv4 or IPv6 address (a CIDR range works too). After you type one, Enter or `y` adds a rule that lets that address reach every port (`n` discards it), and the question comes back for the next address. Enter or `n` ends the list. The address is shown the way the firewall will store it (`203.0.113.77/24` becomes `203.0.113.0/24`) before you confirm. A `/0` range, which would mean the whole internet, is refused.
 
 ### 2.5 SSH port
 
@@ -73,7 +74,8 @@ Asks for an IPv4 or IPv6 address (a CIDR range works too). After you type one, `
    - Enter: picks a random free port between 49152 and 65530 and tells you which.
    - A number: used if it is between 1 and 65535 and nothing is listening on it; otherwise the question is asked again.
    - The current port: keeps it.
-2. Asks whether the port stays open to the whole internet. Enter or `y` = open to everyone. `n` = only whitelisted addresses can connect. `n` is refused when the whitelist is empty, and otherwise shows your current address and the whitelist and asks you to confirm.
+   - When this script has already moved the port on an earlier run, Enter keeps it instead, and `r` picks a new random one.
+2. Asks whether the port stays open to the whole internet. Enter or `y` = open to everyone. `n` = only whitelisted addresses can connect. `n` is refused when the whitelist is empty, and otherwise shows your current address and the whitelist and asks you to confirm with `y`. When SSH is already whitelist-only from an earlier run, the question is whether to keep it that way, and Enter keeps it.
 3. Adds the firewall rule for the new port first, then writes `/etc/ssh/sshd_config.d/00-toolww.conf`, comments out other `Port` lines (marked `#toolww#`), and restarts SSH.
 4. Checks that SSH is really listening on the new port. If not, the old configuration is restored and the old port stays open.
 5. Removes the `allow` and `limit` rules for the old port. With "whitelist only", the same rules for the new port are removed too.
@@ -88,15 +90,20 @@ It then lists the rules that this script did not create, because they stay in fo
 
 ## 3. Node.js
 
-Downloads NodeSource's `setup_lts.x` script completely, runs it to add the repository, and installs the `nodejs` package, which is the current LTS release and includes `npm`.
+If Node.js is already installed, its versions are shown and the script asks whether to install again. Enter or `n` leaves it alone.
+
+Downloads NodeSource's `setup_lts.x` script completely, runs it to add the repository, and installs the `nodejs` package, which is the current LTS release and includes `npm`. At the end it prints `node -v` and `npm -v`.
 
 ## 4. Docker
 
-Follows the [official steps for Ubuntu](https://docs.docker.com/engine/install/ubuntu/):
+If Docker is already installed, its versions are shown and the script asks whether to install again. Enter or `n` leaves it alone. Otherwise it follows the [official steps for Ubuntu](https://docs.docker.com/engine/install/ubuntu/):
 
-1. If conflicting packages are installed (`docker.io`, `docker-compose`, `podman-docker`, `containerd`, `runc`, ...), lists them and removes them only after you answer `y`.
+1. If conflicting packages are installed (`docker.io`, `docker-compose`, `podman-docker`, `containerd`, `runc`, ...), lists them and asks first (Enter or `y` removes them, `n` cancels the installation).
 2. Adds Docker's GPG key to `/etc/apt/keyrings/docker.asc` and the repository to `/etc/apt/sources.list.d/docker.sources`.
 3. Installs `docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin`. If apt cannot read the new repository, the repository file is removed again so that apt keeps working.
+4. Prints the Docker and Docker Compose versions.
+
+Compose is installed as a plugin, so the command is `docker compose` with a space, not `docker-compose`.
 
 ## 5. Show the current state
 
@@ -106,7 +113,11 @@ Changes nothing. Prints:
 - Timezone
 - Swap: active or not, size, used, priority, whether it is in `/etc/fstab`, and `vm.swappiness`
 - SSH port
-- Node.js and Docker versions, or "not installed"
+- Node.js and npm versions, Docker and Docker Compose versions, or "not installed"
+
+## 10. Delete this script
+
+Asks first (Enter or `y` deletes, `n` cancels), removes the script file and quits. Everything the script has already set up stays as it is. To get the script back, run the download command again.
 
 ## Good to know
 

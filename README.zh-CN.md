@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/shigure230/toolww/main/toolww.sh -o
 bash ~/toolww.sh
 ```
 
-脚本先询问语言（回车 = English，`2` = 简体中文），然后显示菜单。选择某一项之前不会改动任何东西，每个提问都会在方括号里标出默认值。
+脚本先询问语言（回车 = English，`2` = 简体中文），然后显示菜单。选择某一项之前不会改动任何东西。每个提问都会在方括号里标出默认值，直接回车即采用默认值。
 
 ## 菜单
 
@@ -31,6 +31,7 @@ bash ~/toolww.sh
 | 5 | 查看当前状态 |
 | 6 | 在英文和简体中文之间切换 |
 | 9 | 退出 |
+| 10 | 删除脚本 |
 
 ## 1. 更新系统
 
@@ -65,7 +66,7 @@ bash ~/toolww.sh
 
 ### 2.4 白名单
 
-输入一个 IPv4 或 IPv6 地址（也可以是 CIDR 网段）。输入后按 `y` 添加一条规则，让该地址可以访问所有端口，然后回到提问继续添加下一个。直接回车或输入 `n` 结束。确认之前，地址会按防火墙实际保存的形式显示（`203.0.113.77/24` 会变成 `203.0.113.0/24`）。`/0` 网段等于整个互联网，会被拒绝。
+输入一个 IPv4 或 IPv6 地址（也可以是 CIDR 网段）。输入后按回车或 `y` 添加一条规则，让该地址可以访问所有端口（`n` 放弃），然后回到提问继续添加下一个。直接回车或输入 `n` 结束。确认之前，地址会按防火墙实际保存的形式显示（`203.0.113.77/24` 会变成 `203.0.113.0/24`）。`/0` 网段等于整个互联网，会被拒绝。
 
 ### 2.5 SSH 端口
 
@@ -73,7 +74,8 @@ bash ~/toolww.sh
    - 回车：在 49152-65530 之间随机挑一个未被占用的端口，并告诉你是哪个。
    - 输入数字：在 1-65535 之间且未被占用就使用，否则重新提问。
    - 输入当前端口：保持不变。
-2. 询问该端口是否对全网开放。回车或 `y` = 对全网开放；`n` = 只有白名单地址能连接。白名单为空时会拒绝 `n`；否则显示你当前的来源地址和白名单，让你确认。
+   - 如果之前运行时本脚本已经改过端口，回车则是保持不变，输入 `r` 才重新随机。
+2. 询问该端口是否对全网开放。回车或 `y` = 对全网开放；`n` = 只有白名单地址能连接。白名单为空时会拒绝 `n`；否则显示你当前的来源地址和白名单，需要输入 `y` 确认。如果之前运行后 SSH 已经是仅白名单状态，则改为询问是否保持，回车即保持。
 3. 先添加新端口的防火墙规则，再写入 `/etc/ssh/sshd_config.d/00-toolww.conf`，把其他 `Port` 行注释掉（以 `#toolww#` 标记），然后重启 SSH。
 4. 检查 SSH 是否真的在新端口监听。如果没有，恢复原配置，旧端口保持开放。
 5. 删除旧端口的 `allow` 和 `limit` 规则。选择“仅白名单”时，新端口的同类规则也会删除。
@@ -88,15 +90,20 @@ bash ~/toolww.sh
 
 ## 3. Node.js
 
-先把 NodeSource 的 `setup_lts.x` 脚本完整下载下来，再运行它添加软件源，然后安装 `nodejs` 包，即当前的长期支持版，自带 `npm`。
+如果已经安装了 Node.js，会显示其版本并询问是否重新安装，回车或 `n` 表示不重装。
+
+先把 NodeSource 的 `setup_lts.x` 脚本完整下载下来，再运行它添加软件源，然后安装 `nodejs` 包，即当前的长期支持版，自带 `npm`。结束后显示 `node -v` 和 `npm -v`。
 
 ## 4. Docker
 
-按照 [Ubuntu 官方安装步骤](https://docs.docker.com/engine/install/ubuntu/)执行：
+如果已经安装了 Docker，会显示其版本并询问是否重新安装，回车或 `n` 表示不重装。否则按照 [Ubuntu 官方安装步骤](https://docs.docker.com/engine/install/ubuntu/)执行：
 
-1. 如果装有冲突的软件包（`docker.io`、`docker-compose`、`podman-docker`、`containerd`、`runc` 等），先列出来，你回答 `y` 后才卸载。
+1. 如果装有冲突的软件包（`docker.io`、`docker-compose`、`podman-docker`、`containerd`、`runc` 等），先列出来并询问（回车或 `y` 卸载，`n` 取消安装）。
 2. 把 Docker 的 GPG 密钥写入 `/etc/apt/keyrings/docker.asc`，软件源写入 `/etc/apt/sources.list.d/docker.sources`。
 3. 安装 `docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin`。如果 apt 无法读取新加的软件源，会把源文件删掉，保证 apt 仍可正常使用。
+4. 显示 Docker 和 Docker Compose 的版本。
+
+Compose 以插件形式安装，命令是带空格的 `docker compose`，不是 `docker-compose`。
 
 ## 5. 查看当前状态
 
@@ -106,7 +113,11 @@ bash ~/toolww.sh
 - 时区
 - Swap：是否活跃、大小、已用、优先级、是否写入 `/etc/fstab`，以及 `vm.swappiness`
 - SSH 端口
-- Node.js 和 Docker 的版本，或显示“未安装”
+- Node.js 与 npm 的版本、Docker 与 Docker Compose 的版本，或显示“未安装”
+
+## 10. 删除脚本
+
+先询问（回车或 `y` 删除，`n` 取消），然后删除脚本文件并退出。脚本已经做过的设置全部保留。需要时重新执行下载命令即可找回脚本。
 
 ## 须知
 

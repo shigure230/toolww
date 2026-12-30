@@ -46,7 +46,19 @@ print(n.network_address if n.num_addresses == 1 else n)' "$1" 2>/dev/null
 ssh_ports() { sshd -T 2>/dev/null | awk '$1=="port"{print $2}' | xargs; }
 ssh_port()  { local p; p=$(ssh_ports); p=${p%% *}; echo "${p:-22}"; }
 port_busy() { ss -Htln "sport = :$1" 2>/dev/null | grep -q .; }
-has_whitelist() { ufw show added 2>/dev/null | grep -q "$WL_TAG"; }
+# here-strings, not pipes: with pipefail a pipe into `grep -q` can report failure on a match
+has_whitelist() { grep -q "$WL_TAG" <<<"$(ufw show added 2>/dev/null)"; }
+ufw_active()    { grep -q '^Status: active' <<<"$(LC_ALL=C ufw status 2>/dev/null)"; }
+ssh_rule_pat()  { local pat="$1(/tcp)?"; if [ "$1" = 22 ]; then pat="$pat|OpenSSH"; fi; echo "^ufw (allow|limit) ($pat)( |\$)"; }
+show_node() {
+  if ! command -v node >/dev/null 2>&1; then t "not installed" "未安装"; return 0; fi
+  echo "node $(node -v)"; echo "npm $(npm -v 2>/dev/null || echo -)"
+}
+show_docker() {
+  if ! command -v docker >/dev/null 2>&1; then t "not installed" "未安装"; return 0; fi
+  docker --version
+  docker compose version 2>/dev/null || t "Docker Compose: not installed" "Docker Compose：未安装"
+}
 
 fw_base() {
   command -v ufw >/dev/null 2>&1 || apt_get install -y ufw || return 1
@@ -124,8 +136,8 @@ step_whitelist() {
     ask ip "Whitelist an IPv4/IPv6 address for ALL ports [Enter or n = done]:" "添加白名单 IPv4/IPv6，对其放行所有端口 [回车或 n = 结束]："
     case "$ip" in '' | n | N) break ;; esac
     if ! net=$(norm_ip "$ip"); then t "Not a valid address: $ip" "不是有效地址：$ip"; continue; fi
-    ask a "Add $net? [y = add, anything else = discard]:" "添加 $net？[y = 添加，其他 = 放弃]："
-    if is_yes "$a" && ufw allow from "$net" comment "$WL_TAG" >/dev/null; then t "Added $net." "已添加 $net。"; fi
+    ask a "Add $net? [Enter/y = add, n = discard]:" "添加 $net？[回车/y = 添加，n = 放弃]："
+    if ! is_no "$a" && ufw allow from "$net" comment "$WL_TAG" >/dev/null; then t "Added $net." "已添加 $net。"; fi
   done
 }
 
@@ -165,10 +177,16 @@ drop_ssh_rules() {   # removes every "open to everyone" rule for SSH port $1
 }
 
 step_ssh() {
-  local old new a from expose=y
+  local old new a from expose=y moved=
   old=$(ssh_port)
+  if [ -f "$SSH_CONF" ]; then moved=1; fi   # this tool already moved the port: Enter must not move it again
   while :; do
-    ask new "New SSH port, current is $old [Enter = random 49152-65530, $old = keep]:" "新的 SSH 端口，当前为 $old [回车 = 在 49152-65530 中随机，输入 $old = 不改]："
+    if [ -n "$moved" ]; then
+      ask new "SSH port, current is $old [Enter = keep $old, r = random 49152-65530, or type a port]:" "SSH 端口，当前为 $old [回车 = 保持 $old，r = 在 49152-65530 中随机，或输入端口号]："
+      case "$new" in '') new=$old ;; r | R) new= ;; esac
+    else
+      ask new "New SSH port, current is $old [Enter = random 49152-65530, $old = keep]:" "新的 SSH 端口，当前为 $old [回车 = 在 49152-65530 中随机，输入 $old = 不改]："
+    fi
     if [ -z "$new" ]; then
       new=$(shuf -i 49152-65530 -n 1)
       while port_busy "$new"; do new=$(shuf -i 49152-65530 -n 1); done
@@ -183,8 +201,15 @@ step_ssh() {
     break
   done
 
-  ask a "Keep the SSH port open to the whole internet? [Enter/y = yes, n = whitelist only]:" "SSH 端口是否对全网开放？[回车/y = 开放，n = 仅白名单]："
-  if is_no "$a"; then
+  if ufw_active && has_whitelist && ! grep -qE "$(ssh_rule_pat "$old")" <<<"$(ufw show added 2>/dev/null)"; then
+    # already whitelist-only: Enter must not quietly reopen SSH to the world
+    ask a "SSH is whitelist-only right now. Keep it that way? [Enter/y = keep, n = open to everyone]:" "SSH 当前仅白名单可访问，是否保持？[回车/y = 保持，n = 对全网开放]："
+    if ! is_no "$a"; then expose=n; fi
+    a=
+  else
+    ask a "Keep the SSH port open to the whole internet? [Enter/y = yes, n = whitelist only]:" "SSH 端口是否对全网开放？[回车/y = 开放，n = 仅白名单]："
+  fi
+  if is_no "$a" && [ "$expose" = y ]; then
     if ! has_whitelist; then
       t "There is no whitelisted address, closing SSH would lock you out. Keeping it open." "当前没有白名单地址，关闭会把你锁在外面，保持开放。"
     else
@@ -193,7 +218,7 @@ step_ssh() {
       [ -n "$from" ] || from=$(ss -Htn state established "sport = :$old" 2>/dev/null | awk '{print $NF}' | sort -u | xargs)
       t "You are connected from: ${from:-unknown}. Whitelisted addresses:" "你当前的连接来自：${from:-unknown}。白名单地址："
       ufw show added | grep "$WL_TAG"
-      ask a "Type y only if your address is in that list:" "确认你的地址在上面的名单内才输入 y："
+      ask a "Is your address in that list? [y = yes, close SSH to everyone else; Enter = keep it open]:" "你的地址在上面的名单内吗？[y = 在，对其他人关闭 SSH；回车 = 保持开放]："
       if is_yes "$a"; then expose=n; else t "Keeping it open." "保持开放。"; fi
     fi
   fi
@@ -226,15 +251,14 @@ step_ssh() {
 }
 
 step_enable() {
-  local a p rules other pat
+  local a p rules other
   p=$(ssh_port); rules=$(ufw show added 2>/dev/null)
   # last gate: never switch the firewall on while SSH would be unreachable
   if ! port_busy "$p"; then
     t "sshd is configured for port $p but nothing is listening there. ufw was NOT enabled. Fix SSH first." "sshd 配置的端口是 $p，但该端口没有在监听。未启用 ufw，请先修复 SSH。"
     return 1
   fi
-  pat="$p(/tcp)?"; if [ "$p" = 22 ]; then pat="$pat|OpenSSH"; fi
-  if ! grep -qE "^ufw (allow|limit) ($pat)( |\$)|$WL_TAG" <<<"$rules"; then
+  if ! grep -qE "$(ssh_rule_pat "$p")|$WL_TAG" <<<"$rules"; then
     t "No firewall rule lets anyone reach SSH port $p. ufw was NOT enabled." "没有任何规则放行 SSH 端口 $p，未启用 ufw。"
     return 1
   fi
@@ -263,22 +287,33 @@ opt_base() {
   step_enable
 }
 
+keep_installed() {   # $1 = node | docker; true when it is there already and should not be installed again
+  command -v "$1" >/dev/null 2>&1 || return 1
+  local a
+  t "Already installed:" "已安装："
+  "show_$1"
+  ask a "Install it again? [Enter/n = no, y = yes]:" "是否重新安装？[回车/n = 不重装，y = 重新安装]："
+  ! is_yes "$a"
+}
+
 # ---------- 3: Node.js ----------
 opt_node() {
   local s rc
+  if keep_installed node; then return 0; fi
   s=$(mktemp) || return 1
   # downloaded whole before it runs, so a dropped connection cannot execute half a script
-  curl -fsSL https://deb.nodesource.com/setup_lts.x -o "$s" && bash "$s" && apt_get install -y nodejs && node -v
+  curl -fsSL https://deb.nodesource.com/setup_lts.x -o "$s" && bash "$s" && apt_get install -y nodejs && show_node
   rc=$?; rm -f "$s"; return $rc
 }
 
 # ---------- 4: Docker (steps from docs.docker.com/engine/install/ubuntu) ----------
 opt_docker() {
   local old a
+  if keep_installed docker; then return 0; fi
   old=$(dpkg --get-selections docker.io docker-compose docker-compose-v2 docker-doc docker-buildx podman-docker containerd runc 2>/dev/null | cut -f1 | xargs)
   if [ -n "$old" ]; then
-    ask a "These conflicting packages must be removed first: $old. Remove them? [y = yes]:" "需要先卸载这些冲突的软件包：$old。是否卸载？[y = 卸载]："
-    if ! is_yes "$a"; then return 1; fi
+    ask a "These conflicting packages must be removed first: $old. Remove them? [Enter/y = remove, n = cancel]:" "需要先卸载这些冲突的软件包：$old。是否卸载？[回车/y = 卸载，n = 取消]："
+    if is_no "$a"; then return 1; fi
     # shellcheck disable=SC2086
     apt_get remove -y $old || return 1
   fi
@@ -296,7 +331,7 @@ Signed-By: /etc/apt/keyrings/docker.asc
 EOF
   # a repository apt cannot read would break every later apt-get update
   apt_get update || { rm -f /etc/apt/sources.list.d/docker.sources; return 1; }
-  apt_get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && docker --version
+  apt_get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && show_docker
 }
 
 # ---------- 5: status ----------
@@ -305,7 +340,7 @@ opt_check() {
   if command -v ufw >/dev/null 2>&1; then
     ufw status verbose | sed '/^$/q'   # the header: status and default policies
     t "Starts at boot: $(systemctl is-enabled ufw 2>/dev/null || echo no)" "开机自启：$(systemctl is-enabled ufw 2>/dev/null || echo no)"
-    if ufw status | grep -q inactive; then ufw show added; else ufw status numbered | sed '1,/^$/d'; fi
+    if ufw_active; then ufw status numbered | sed '1,/^$/d'; else ufw show added; fi
   else
     t "ufw is not installed" "未安装 ufw"
   fi
@@ -323,9 +358,23 @@ opt_check() {
   t "== SSH port ==" "== SSH 端口 =="
   ssh_ports
   t "== Node.js ==" "== Node.js =="
-  node -v 2>/dev/null || t "not installed" "未安装"
+  show_node
   t "== Docker ==" "== Docker =="
-  docker --version 2>/dev/null || t "not installed" "未安装"
+  show_docker
+}
+
+# ---------- 10: delete this script ----------
+opt_remove() {
+  local a self
+  self=$(realpath -- "$0" 2>/dev/null || echo "$0")
+  # only ever delete a file that really is this script
+  if [ ! -f "$self" ] || ! head -n 2 "$self" | grep -q '^# toolww:'; then
+    t "Not running from a script file, nothing to delete." "当前不是从脚本文件运行的，没有可删除的文件。"; return 0
+  fi
+  ask a "Delete $self? Settings already applied are NOT undone. [Enter/y = delete, n = cancel]:" "删除 $self？已经做过的设置不会被撤销。[回车/y = 删除，n = 取消]："
+  if is_no "$a"; then return 0; fi
+  rm -f -- "$self" && t "Deleted. Download it again from the repository whenever you need it." "已删除。需要时可从仓库重新下载。"
+  exit 0
 }
 
 main() {
@@ -336,14 +385,16 @@ main() {
   if [ "$a" = 2 ]; then L=zh; fi
   while :; do
     echo
-    t "1) Update the system, install git vim nano unzip curl" "1) 更新系统并安装 git vim nano unzip curl"
-    t "2) ufw / swap / SSH" "2) ufw / swap / SSH"
-    t "3) Install Node.js (latest LTS)" "3) 安装 Node.js（最新长期支持版）"
-    t "4) Install Docker (official repository)" "4) 安装 Docker（官方源）"
-    t "5) Show firewall, timezone, swap, SSH port, Node.js and Docker" "5) 查看防火墙、时区、swap、SSH 端口、Node.js 与 Docker"
-    t "6) 切换为简体中文" "6) Switch to English"
-    t "9) Quit" "9) 退出"
-    ask a "Choose [1-6, 9]:" "请选择 [1-6, 9]："
+    echo "---------------- toolww ----------------"
+    t " 1) Update the system, install git vim nano unzip curl" " 1) 更新系统并安装 git vim nano unzip curl"
+    t " 2) ufw / swap / SSH" " 2) ufw / swap / SSH"
+    t " 3) Install Node.js (latest LTS)" " 3) 安装 Node.js（最新长期支持版）"
+    t " 4) Install Docker (official repository)" " 4) 安装 Docker（官方源）"
+    t " 5) Show firewall, timezone, swap, SSH port, Node.js/npm and Docker/Compose" " 5) 查看防火墙、时区、swap、SSH 端口、Node.js/npm 与 Docker/Compose"
+    t " 6) 切换为简体中文" " 6) Switch to English"
+    t " 9) Quit" " 9) 退出"
+    t "10) Delete this script" "10) 删除脚本"
+    ask a "Choose [1-6, 9, 10]:" "请选择 [1-6, 9, 10]："
     case "$a" in
       1) opt_update || failed ;;
       2) opt_base || failed ;;
@@ -352,6 +403,9 @@ main() {
       5) opt_check ;;
       6) if [ "$L" = zh ]; then L=en; else L=zh; fi ;;
       9) exit 0 ;;
+      10) opt_remove ;;
+      '') ;;
+      *) t "Unknown choice: $a" "无效选项：$a" ;;
     esac
   done
 }
