@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Runs toolww.sh against fake system commands and checks what it would have done.
+# Usage: bash test.sh   (changes nothing on the machine, needs no root)
+set -uo pipefail
+cd "$(dirname "$0")"
+T=$(mktemp -d) || exit 1   # an empty T would turn the rm below into rm -rf /root
+trap 'rm -rf "$T"' EXIT
+fails=0
+
+setup() {
+  rm -rf "$T/root"; mkdir -p "$T/root/etc/ssh/sshd_config.d"
+  printf 'Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n' >"$T/root/etc/ssh/sshd_config"
+  : >"$T/root/etc/fstab"; : >"$T/log"
+  export TOOLWW_TEST=1 TOOLWW_ROOT="$T/root" LOG="$T/log" SSH_BROKEN=""
+}
+
+ufw() {
+  echo "ufw $*" >>"$LOG"
+  case "$*" in
+    "show added") grep -E '^ufw allow' "$LOG" ;;
+    status*) echo "Status: inactive" ;;
+  esac
+  return 0
+}
+sshd() {   # -T reports every active Port line, the way the real one does
+  if [ "$1" = -T ]; then
+    cat "$TOOLWW_ROOT/etc/ssh/sshd_config" "$TOOLWW_ROOT"/etc/ssh/sshd_config.d/*.conf 2>/dev/null |
+      awk 'tolower($1)=="port"{print "port " $2; n++} END{if(!n) print "port 22"}'
+  fi
+}
+ss() {
+  local a="$*"
+  case "$a" in
+    *"sport = :"*)   # SSH_BROKEN: sshd ignores the new config and stays on 22
+      if [ -n "$SSH_BROKEN" ]; then [ "${a##*:}" = 22 ] && echo LISTEN
+      else [ "${a##*:}" = "$(sshd -T | awk 'NR==1{print $2}')" ] && echo LISTEN; fi ;;
+    *) echo "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*" ;;
+  esac
+  return 0
+}
+curl() {
+  case "$*" in
+    *ips-v4*) printf '198.51.%s.0/24\n' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 ;;
+    *ips-v6*) printf '2001:db8:%s::/48\n' 1 2 3 4 5 6 7 ;;
+  esac
+}
+systemctl() { echo "systemctl $*" >>"$LOG"; [ "$1" != is-active ]; }
+timedatectl() { echo "timedatectl $*" >>"$LOG"; [ "$1" = show ] && echo UTC; return 0; }
+swapon() { echo "swapon $*" >>"$LOG"; }
+mkswap() { :; }
+apt-get() { echo "apt-get $*" >>"$LOG"; }
+sleep() { :; }
+python3 -c '' 2>/dev/null || python3() { python "$@"; }   # Windows Git Bash has no python3
+export -f ufw sshd ss curl systemctl timedatectl swapon mkswap apt-get sleep
+declare -F python3 >/dev/null && export -f python3
+
+run()  { printf '%s\n' "$@" | bash ./toolww.sh >"$T/out" 2>&1; }
+want() { if ! grep -qE -- "$1" "$2"; then echo "FAIL: expected /$1/ in ${2##*/}"; fails=$((fails + 1)); fi; }
+deny() { if grep -qE -- "$1" "$2"; then echo "FAIL: unexpected /$1/ in ${2##*/}"; fails=$((fails + 1)); fi; }
+
+# 1: Chinese, option 2 with every default, one whitelisted address, random SSH port, then status
+setup
+run 2 2 "" "" "" 0.01 203.0.113.5 y "" "" "" "" 6 5 9
+want '^ufw default deny incoming$' "$LOG"
+want '^ufw default allow outgoing$' "$LOG"
+[ "$(grep -c 'to any port 443 comment toolww-cloudflare' "$LOG")" = 22 ] || { echo "FAIL: expected 22 Cloudflare rules"; fails=$((fails + 1)); }
+want '^ufw allow 123/udp' "$LOG"
+want '^timedatectl set-timezone -- Asia/Tokyo$' "$LOG"
+want '^/swapfile none swap sw 0 0$' "$TOOLWW_ROOT/etc/fstab"
+want '^ufw allow from 203\.0\.113\.5 comment toolww-whitelist$' "$LOG"
+port=$(awk '{print $2}' "$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf")
+[ "$port" -ge 49152 ] && [ "$port" -le 65530 ] || { echo "FAIL: random port out of range: $port"; fails=$((fails + 1)); }
+want "^ufw allow $port/tcp comment toolww-ssh$" "$LOG"
+want '^#toolww# Port 22$' "$TOOLWW_ROOT/etc/ssh/sshd_config"
+want '^ufw delete allow 22/tcp$' "$LOG"
+want '^ufw --force enable$' "$LOG"
+want '^systemctl enable ufw$' "$LOG"
+want '随机端口' "$T/out"
+want '^== Firewall ==$' "$T/out"   # option 6 switched back to English before the status page
+# the SSH rule must be in place before sshd restarts, and before the firewall goes up
+[ "$(grep -n "allow $port/tcp" "$LOG" | cut -d: -f1)" -lt "$(grep -n 'systemctl restart' "$LOG" | head -1 | cut -d: -f1)" ] || { echo "FAIL: SSH rule added after restart"; fails=$((fails + 1)); }
+
+# 2: English, refuse to close SSH when nothing is whitelisted, bad inputs are asked again, ufw left off
+setup
+run "" 2 n "" n "999.1.1.1" "203.0.113.5/0" "" abc 70000 2222 n n 9
+want '^ufw allow 2222/tcp comment toolww-ssh$' "$LOG"
+deny 'ufw delete allow 2222' "$LOG"
+deny 'ufw allow from' "$LOG"
+deny '^ufw allow 123/udp' "$LOG"
+want '^ufw delete allow 123/udp$' "$LOG"
+deny 'force enable' "$LOG"
+deny 'swapfile' "$TOOLWW_ROOT/etc/fstab"
+want 'Not a valid address: 999.1.1.1' "$T/out"
+want 'Not a valid address: 203.0.113.5/0' "$T/out"   # /0 would whitelist the whole internet
+want 'would lock you out' "$T/out"
+
+# 3: sshd never comes up on the new port -> config restored, old port stays open
+setup; export SSH_BROKEN=1
+run "" 2 "" "" n "" 2222 "" n 9
+want '^Port 22$' "$TOOLWW_ROOT/etc/ssh/sshd_config"
+[ ! -e "$TOOLWW_ROOT/etc/ssh/sshd_config.d/00-toolww.conf" ] || { echo "FAIL: drop-in left behind"; fails=$((fails + 1)); }
+want '^ufw allow 22/tcp comment toolww-ssh$' "$LOG"
+want '^ufw delete allow 2222/tcp$' "$LOG"
+deny '^ufw delete allow 22/tcp$' "$LOG"
+want 'Everything was put back' "$T/out"
+
+# 4: a range is stored the way ufw reads it; fstab without a final newline is not corrupted; whitelist-only SSH
+setup; printf 'UUID=x / ext4 defaults 0 1' >"$TOOLWW_ROOT/etc/fstab"
+run "" 2 "" "" "" 0.01 203.0.113.77/24 y "" 22 n y "" 9
+want '^ufw allow from 203\.0\.113\.0/24 comment toolww-whitelist$' "$LOG"
+want '^UUID=x / ext4 defaults 0 1$' "$TOOLWW_ROOT/etc/fstab"
+want '^/swapfile none swap sw 0 0$' "$TOOLWW_ROOT/etc/fstab"
+want '^ufw delete allow 22/tcp$' "$LOG"
+want '^ufw delete limit 22/tcp$' "$LOG"
+want 'whitelisted addresses only' "$T/out"
+want '^ufw --force enable$' "$LOG"
+
+# 5: the config says 2222 but nothing listens there -> the firewall must stay off
+setup; export SSH_BROKEN=1; echo "Port 2222" >"$TOOLWW_ROOT/etc/ssh/sshd_config"
+run "" 2 "" "" n "" 2222 "" "" 9
+want 'ufw was NOT enabled' "$T/out"
+deny 'force enable' "$LOG"
+
+if [ "$fails" = 0 ]; then echo "all checks passed"; else echo "$fails check(s) failed"; cat "$T/out"; exit 1; fi
