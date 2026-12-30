@@ -128,3 +128,7 @@ Asks first (Enter or `y` deletes, `n` cancels), removes the script file and quit
 - Run option 2 again to pick up new Cloudflare ranges. Ranges Cloudflare has retired are not removed; delete them with `ufw delete <number>` using the numbers from option 5.
 - Rules added by this script carry a comment starting with `toolww-`, so they are easy to tell apart.
 - `bash test.sh` runs the script against fake commands and changes nothing.
+
+## License
+
+[GPL-3.0](LICENSE)

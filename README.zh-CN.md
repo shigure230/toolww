@@ -128,3 +128,7 @@ Compose 以插件形式安装，命令是带空格的 `docker compose`，不是 
 - 再次运行选项 2 可以更新 Cloudflare 网段。Cloudflare 已停用的网段不会自动删除，可根据选项 5 显示的序号用 `ufw delete <序号>` 删除。
 - 本脚本添加的规则都带有以 `toolww-` 开头的备注，便于区分。
 - `bash test.sh` 会用模拟命令跑一遍脚本，不会改动任何东西。
+
+## 开源协议
+
+[GPL-3.0](LICENSE)
