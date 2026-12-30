@@ -22,6 +22,8 @@ The script opens straight on the main menu, in English. Option 8 switches to 简
 
 ## Menu
 
+![The toolww main menu in English](docs/menu-en.png)
+
 | Key | What it does |
 |---|---|
 | 1 | Update the system and install common tools |

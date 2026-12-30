@@ -22,6 +22,8 @@ bash ~/toolww.sh
 
 ## 菜单
 
+![toolww 主菜单（简体中文）](docs/menu-zh.png)
+
 | 按键 | 作用 |
 |---|---|
 | 1 | 更新系统并安装常用工具 |
