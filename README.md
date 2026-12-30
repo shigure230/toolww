@@ -156,7 +156,8 @@ A submenu. After each command you are back in this submenu. If `ufw` is not inst
    All protocols and all ports for an address is the same as a whitelist entry from option 2, and is stored as one.
 4. **Allow a port.** Type a port or a range, then the protocol (Enter = all, `1` = tcp, `2` = udp, `3` = icmp), then a source address (Enter = everyone, IPv4 and IPv6).
 5. **Turn ufw on or off.** Detects the current state and asks to switch it; Enter or `y` confirms. Turning it on runs the same SSH check as option 2 and is refused when it would cut SSH off. The status is shown afterwards.
-6. Back to the main menu.
+6. **Allow all incoming traffic and turn ufw on.** Asks first (Enter or `y` = yes, `n` = cancel). Adds one rule that lets every address, IPv4 and IPv6, reach every port over every protocol (comment `toolww-allow-all`), then switches ufw on if it is off. If ufw is already on, only the rule is added. The other rules stay but no longer keep anyone out, so use this only where something else filters the traffic, such as your provider's firewall. To filter again, delete that rule with command 2.
+7. Back to the main menu.
 
 Two things ufw itself decides:
 
@@ -201,7 +202,6 @@ Asks first (Enter or `y` deletes, `n` cancels), removes the script file and the 
 - Ports published by Docker containers bypass ufw. Bind them to `127.0.0.1` or filter them in the `DOCKER-USER` chain.
 - Run option 2 again to pick up new Cloudflare ranges. Ranges Cloudflare has retired are not removed; delete them in option 5.
 - Rules added by this script carry a comment starting with `toolww-`, so they are easy to tell apart: `toolww-cloudflare`, `toolww-whitelist`, `toolww-ssh`, and `toolww-quick` for rules from option 6.
-- Earlier versions could open `123/udp` (comment `toolww-ntp`). Time sync does not need it; delete that rule in option 5 if you have it.
 - `bash test.sh` runs the script against fake commands and changes nothing.
 
 ## License

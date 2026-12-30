@@ -218,7 +218,7 @@ run 5 1 \
   3 203.0.113.9 3 \
   3 not-an-ip \
   5 "" \
-  6 9
+  7 9
 want '^ufw --force delete 1$' "$LOG"
 deny '^ufw --force delete 2$' "$LOG"          # Enter keeps the rule
 want 'lock you out' "$T/out"                  # rule 2 is the SSH rule
@@ -237,11 +237,22 @@ want '^ufw disable$' "$LOG"                   # it was on, Enter turns it off
 
 # 9b: turning ufw on is refused until SSH is allowed
 setup
-run 5 5 "" 4 22 1 "" 5 "" 5 n 6 9
+run 5 5 "" 4 22 1 "" 5 "" 5 n 7 9
 want 'ufw was NOT enabled' "$T/out"
 want '^ufw allow 22/tcp comment toolww-quick$' "$LOG"
 [ "$(grep -c '^ufw --force enable$' "$LOG")" = 1 ] || { echo "FAIL: ufw should be enabled exactly once (after the SSH rule)"; fails=$((fails + 1)); }
 deny '^ufw disable$' "$LOG"
+
+# 9c: allow everything: the rule first, then ufw on; with ufw on already only the rule is added
+setup
+run 5 6 n 6 "" 7 9
+[ "$(grep -c '^ufw allow from any to any comment toolww-allow-all$' "$LOG")" = 1 ] || { echo "FAIL: the allow-all rule should be added once (n cancels)"; fails=$((fails + 1)); }
+[ "$(grep -n 'toolww-allow-all' "$LOG" | head -n 1 | cut -d: -f1)" -lt "$(grep -n '^ufw --force enable' "$LOG" | cut -d: -f1)" ] || { echo "FAIL: the allow-all rule must come before enabling"; fails=$((fails + 1)); }
+want 'Everything is allowed in now' "$T/out"
+setup; export UFW_ACTIVE=1
+run 5 6 "" 7 9
+want '^ufw allow from any to any comment toolww-allow-all$' "$LOG"
+deny 'force enable' "$LOG"
 
 # 10: swap quick commands: create, set a priority, back to default, then resize
 setup

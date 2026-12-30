@@ -9,7 +9,7 @@ SSH_CONF="$R/etc/ssh/sshd_config.d/00-toolww.conf"
 F2B_CONF="$R/etc/fail2ban/jail.d/toolww.local"   # read after the package's own jail.d/*.conf, so it wins
 SWAP_FILE="$R/swapfile"
 LANG_FILE="$R/root/.toolww-lang"   # remembers the language picked in the menu
-CF_TAG=toolww-cloudflare WL_TAG=toolww-whitelist SSH_TAG=toolww-ssh QUICK_TAG=toolww-quick
+CF_TAG=toolww-cloudflare WL_TAG=toolww-whitelist SSH_TAG=toolww-ssh QUICK_TAG=toolww-quick ALL_TAG=toolww-allow-all
 L=en
 
 t()      { if [ "$L" = zh ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
@@ -394,7 +394,7 @@ ssh_gate() {   # last gate: refuses, with the reason, when switching the firewal
     t "sshd is configured for port $p but nothing is listening there. ufw was NOT enabled. Fix SSH first." "sshd 配置的端口是 $p，但该端口没有在监听。未启用 ufw，请先修复 SSH。"
     return 1
   fi
-  if ! grep -qE "$(ssh_rule_pat "$p")|$WL_TAG" <<<"$(ufw show added 2>/dev/null)"; then
+  if ! grep -qE "$(ssh_rule_pat "$p")|$WL_TAG|$ALL_TAG" <<<"$(ufw show added 2>/dev/null)"; then
     t "No firewall rule lets anyone reach SSH port $p. ufw was NOT enabled. Allow it first: option 2, or \"Allow a port\" in option 5." "没有任何规则放行 SSH 端口 $p，未启用 ufw。请先放行：选项 2，或选项 5 中的“放行端口”。"
     return 1
   fi
@@ -436,7 +436,7 @@ step_enable() {
   p=$(ssh_port)
   # ufw is off and no rule covers SSH (the SSH step was skipped): SSH is open to everyone right now,
   # so enabling adds a rule that keeps it that way. In every other case the gate decides.
-  if ! ufw_active && port_busy "$p" && ! grep -qE "$(ssh_rule_pat "$p")|$WL_TAG" <<<"$(ufw show added 2>/dev/null)"; then
+  if ! ufw_active && port_busy "$p" && ! grep -qE "$(ssh_rule_pat "$p")|$WL_TAG|$ALL_TAG" <<<"$(ufw show added 2>/dev/null)"; then
     add=1
   else
     ssh_gate || return 1
@@ -582,7 +582,7 @@ fw_delete() {
   if ! line=$(ufw status numbered | grep -E "^\[ *$n\]"); then t "There is no rule $n." "没有序号为 $n 的规则。"; return 1; fi
   echo "$line"
   p=$(ssh_port)
-  if grep -qE "(^|[^0-9])$p(/tcp)?([^0-9]|\$)|$WL_TAG|OpenSSH" <<<"${line#*]}"; then
+  if grep -qE "(^|[^0-9])$p(/tcp)?([^0-9]|\$)|$WL_TAG|$ALL_TAG|OpenSSH" <<<"${line#*]}"; then
     t "WARNING: this may be the rule that lets YOU reach SSH (port $p). Deleting it can lock you out." "警告：这可能正是你连接 SSH（端口 $p）所依赖的规则，删除后可能把自己锁在外面。"
   fi
   ask a "Delete this rule? [y = delete, Enter/n = keep]:" "删除这条规则？[y = 删除，回车/n = 保留]："
@@ -673,6 +673,17 @@ fw_toggle() {
   fw_state
 }
 
+fw_allow_all() {   # ufw switched on, but letting everything in: for servers filtered by the provider's firewall
+  local a
+  ask a "Allow ALL incoming traffic (every address, IPv4 and IPv6, every protocol, every port) and make sure ufw is on? The other rules stay, but they no longer keep anyone out. [Enter/y = yes, n = cancel]:" "允许所有入站流量（所有地址，IPv4 和 IPv6，全部协议，全部端口）并确保 ufw 已开启？其他规则仍会保留，但不再起限制作用。[回车/y = 是，n = 取消]："
+  if is_no "$a"; then return 0; fi
+  # the rule goes in before ufw comes up, so nothing is cut off in between
+  ufw allow from any to any comment "$ALL_TAG" || return 1
+  if ! ufw_active; then ufw_on || return 1; fi
+  fw_state
+  t "Everything is allowed in now. To filter again, delete the rule marked $ALL_TAG with 2 in this menu." "现在所有入站流量都已放行。想恢复限制时，用本菜单的 2 删除备注为 $ALL_TAG 的规则。"
+}
+
 opt_ufw() {
   local a
   need_ufw || return 1
@@ -684,15 +695,17 @@ opt_ufw() {
     t " 3) Allow an address" " 3) 放行地址"
     t " 4) Allow a port" " 4) 放行端口"
     t " 5) Turn ufw on or off" " 5) 打开或关闭 ufw"
-    t " 6) Back to the main menu" " 6) 回到主菜单"
-    ask a "Choose [1-6]:" "请选择 [1-6]："
+    t " 6) Allow all incoming traffic and turn ufw on" " 6) 允许所有入站流量并开启 ufw"
+    t " 7) Back to the main menu" " 7) 回到主菜单"
+    ask a "Choose [1-7]:" "请选择 [1-7]："
     case "$a" in
       1) fw_list ;;
       2) fw_delete || failed ;;
       3) fw_allow_addr || failed ;;
       4) fw_allow_port || failed ;;
       5) fw_toggle || failed ;;
-      6) return 0 ;;
+      6) fw_allow_all || failed ;;
+      7) return 0 ;;
       '') ;;
       *) unknown "$a" ;;
     esac
